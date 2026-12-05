@@ -1,0 +1,11 @@
+{
+  "version": "v1_loop_order",
+  "note": "i-k-j loop order: unit-stride inner loops that vectorize",
+  "T": 1024, "d": 768, "H": 12, "F": 3072,
+  "seconds": 2.21527,
+  "flops": 1.61887e+10,
+  "max_abs_err": 4.35e-06,
+  "correct": true,
+  "runs": 2,
+  "ops": {"ln1": 0.00130752, "qkv": 0.451574, "attention": 0.369039, "attn_out+res": 0.138337, "ln2": 0.00182371, "fc1+gelu": 0.668056, "fc2+res": 0.585132}
+}

@@ -1,0 +1,8 @@
+{
+  "name": "T4 (spec sheet)",
+  "peak_flops": 65e12,
+  "peak_flops_fp32": 8.1e12,
+  "peak_flops_tensor_fp16": 65e12,
+  "dram_bw": 320e9,
+  "notes": "NVIDIA T4 datasheet: 65 TFLOP/s FP16 tensor (FP16 accumulate; FP32 accumulate is lower in practice), 8.1 TFLOP/s FP32 at 1.59 GHz boost, 320 GB/s GDDR6. A 70 W T4 rarely holds boost clocks; use results/T4_peak.json (measured by L1_roofline/cuda/peak.cu) for real rooflines."
+}

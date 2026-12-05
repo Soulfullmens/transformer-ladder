@@ -1,0 +1,11 @@
+{
+  "version": "v4_flash_attn",
+  "note": "flash-style causal attention: online softmax, no TxT matrix, vector exp",
+  "T": 1024, "d": 768, "H": 12, "F": 3072,
+  "seconds": 0.194438,
+  "flops": 1.61887e+10,
+  "max_abs_err": 1.19e-06,
+  "correct": true,
+  "runs": 14,
+  "ops": {"ln1": 0.0012584, "qkv": 0.0320615, "attention": 0.0188487, "attn_out+res": 0.0100319, "ln2": 0.00118313, "fc1+gelu": 0.093899, "fc2+res": 0.0371539}
+}

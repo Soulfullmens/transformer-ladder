@@ -1,0 +1,11 @@
+{
+  "version": "v0_naive",
+  "note": "textbook i-j-k matmul, full TxT scores, one pass per op",
+  "T": 1024, "d": 768, "H": 12, "F": 3072,
+  "seconds": 63.4007,
+  "flops": 1.61887e+10,
+  "max_abs_err": 3.93e-06,
+  "correct": true,
+  "runs": 1,
+  "ops": {"ln1": 0.00302804, "qkv": 3.03927, "attention": 1.17137, "attn_out+res": 0.701451, "ln2": 0.00123902, "fc1+gelu": 31.113, "fc2+res": 27.3713}
+}

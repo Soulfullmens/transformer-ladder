@@ -1,0 +1,21 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy matplotlib pytest ruff
+      - run: ruff check .
+      # Builds every C version and checks it against the reference on a small shape.
+      # v3+ need AVX-512 and are skipped on runners without it.
+      - run: pytest -q
+      - name: MPI ring all-reduce (4 ranks)
+        run: |
+          sudo apt-get install -y -q libopenmpi-dev openmpi-bin
+          mkdir -p bin
+          mpicc -O3 -Wall L3_allreduce/ring_mpi.c -o bin/ring_mpi
+          mpirun --oversubscribe -np 4 bin/ring_mpi

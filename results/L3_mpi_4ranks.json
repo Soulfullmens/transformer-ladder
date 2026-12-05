@@ -1,0 +1,32 @@
+{
+  "ranks": 4,
+  "points": [
+    {"algorithm": "ring", "bytes": 4096, "seconds": 9.262e-06, "busbw": 6.63356e+08, "correct": true},
+    {"algorithm": "naive_root", "bytes": 4096, "seconds": 1.7581e-05, "busbw": 3.49468e+08, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 4096, "seconds": 1.2724e-05, "busbw": 4.82867e+08, "correct": true},
+    {"algorithm": "ring", "bytes": 16384, "seconds": 2.4532e-05, "busbw": 1.00179e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 16384, "seconds": 3.445e-05, "busbw": 7.13382e+08, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 16384, "seconds": 2.2368e-05, "busbw": 1.09871e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 65536, "seconds": 4.2339e-05, "busbw": 2.32183e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 65536, "seconds": 8.5932e-05, "busbw": 1.14397e+09, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 65536, "seconds": 4.4492e-05, "busbw": 2.20948e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 262144, "seconds": 0.000102846, "busbw": 3.82335e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 262144, "seconds": 0.000298631, "busbw": 1.31673e+09, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 262144, "seconds": 0.000122241, "busbw": 3.21673e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 1048576, "seconds": 0.000414941, "busbw": 3.79057e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 1048576, "seconds": 0.00131456, "busbw": 1.1965e+09, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 1048576, "seconds": 0.000414421, "busbw": 3.79533e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 4194304, "seconds": 0.00150804, "busbw": 4.17194e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 4194304, "seconds": 0.00524962, "busbw": 1.19846e+09, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 4194304, "seconds": 0.00176582, "busbw": 3.5629e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 16777216, "seconds": 0.0120125, "busbw": 2.09496e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 16777216, "seconds": 0.0412871, "busbw": 6.09532e+08, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 16777216, "seconds": 0.0127212, "busbw": 1.97826e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 67108864, "seconds": 0.0599274, "busbw": 1.67975e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 67108864, "seconds": 0.170499, "busbw": 5.90403e+08, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 67108864, "seconds": 0.0712724, "busbw": 1.41237e+09, "correct": true},
+    {"algorithm": "ring", "bytes": 268435456, "seconds": 0.212289, "busbw": 1.89672e+09, "correct": true},
+    {"algorithm": "naive_root", "bytes": 268435456, "seconds": 0.627733, "busbw": 6.4144e+08, "correct": true},
+    {"algorithm": "mpi_allreduce", "bytes": 268435456, "seconds": 0.276913, "busbw": 1.45408e+09, "correct": true}
+  ]
+}
