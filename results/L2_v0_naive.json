@@ -1,11 +1,28 @@
 {
   "version": "v0_naive",
   "note": "textbook i-j-k matmul, full TxT scores, one pass per op",
-  "T": 1024, "d": 768, "H": 12, "F": 3072,
-  "seconds": 63.4007,
-  "flops": 1.61887e+10,
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "fp32",
+  "seconds": 48.6184,
+  "flops": 16188700000.0,
   "max_abs_err": 3.93e-06,
   "correct": true,
   "runs": 1,
-  "ops": {"ln1": 0.00302804, "qkv": 3.03927, "attention": 1.17137, "attn_out+res": 0.701451, "ln2": 0.00123902, "fc1+gelu": 31.113, "fc2+res": 27.3713}
+  "ops": {
+    "ln1": 0.00350047,
+    "qkv": 2.8504,
+    "attention": 1.33228,
+    "attn_out+res": 0.640414,
+    "ln2": 0.00135659,
+    "fc1+gelu": 20.3056,
+    "fc2+res": 23.4849
+  },
+  "process_runs_seconds": [
+    47.7232,
+    48.6184,
+    50.0771
+  ]
 }

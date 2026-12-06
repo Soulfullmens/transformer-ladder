@@ -1,0 +1,28 @@
+{
+  "version": "v8_amx_attention",
+  "note": "FlashAttention on AMX too: QK^T and PV as BF16 tile products, softmax in FP32",
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "bf16",
+  "seconds": 0.0103642,
+  "flops": 16188700000.0,
+  "max_abs_err": 0.00642,
+  "correct": true,
+  "runs": 50,
+  "ops": {
+    "ln1": 0.000188984,
+    "qkv": 0.00194296,
+    "attention": 0.00241107,
+    "attn_out+res": 0.000626604,
+    "ln2": 0.000186592,
+    "fc1+gelu": 0.00218897,
+    "fc2+res": 0.00281784
+  },
+  "process_runs_seconds": [
+    0.0101856,
+    0.0103642,
+    0.0106566
+  ]
+}

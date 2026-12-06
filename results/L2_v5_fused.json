@@ -1,11 +1,28 @@
 {
   "version": "v5_fused",
   "note": "bias, GELU and residual fused into the matmul epilogue; vector GELU",
-  "T": 1024, "d": 768, "H": 12, "F": 3072,
-  "seconds": 0.169718,
-  "flops": 1.61887e+10,
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "fp32",
+  "seconds": 0.153993,
+  "flops": 16188700000.0,
   "max_abs_err": 1.31e-06,
   "correct": true,
-  "runs": 16,
-  "ops": {"ln1": 0.00149255, "qkv": 0.0322561, "attention": 0.0338751, "attn_out+res": 0.0109164, "ln2": 0.00128675, "fc1+gelu": 0.049335, "fc2+res": 0.0405534}
+  "runs": 17,
+  "ops": {
+    "ln1": 0.00115205,
+    "qkv": 0.0295565,
+    "attention": 0.0263259,
+    "attn_out+res": 0.0100258,
+    "ln2": 0.00111863,
+    "fc1+gelu": 0.0449823,
+    "fc2+res": 0.0408296
+  },
+  "process_runs_seconds": [
+    0.151395,
+    0.153993,
+    0.205733
+  ]
 }

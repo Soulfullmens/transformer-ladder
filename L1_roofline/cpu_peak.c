@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <time.h>
 
 static double now(void) {
@@ -71,6 +74,47 @@ static double peak_flops(int threads, long iters) {
     (void)sink;
     return best;
 }
+
+#if defined(__AMX_BF16__)
+// AMX matrix-engine peak (BF16 inputs, FP32 accumulate): 4 independent accumulator tiles, operands never reloaded.
+// One TDPBF16PS = 16 x 16 x 32 multiply-adds = 16,384 FLOP.
+typedef struct {
+    uint8_t palette, start_row, reserved[14];
+    uint16_t colsb[16];
+    uint8_t rows[16];
+} __attribute__((packed)) TileConfig;
+
+static double amx_peak(int threads, long iters) {
+    if (syscall(SYS_arch_prctl, 0x1023, 18)) return 0;  // ask Linux for AMX tile state; 0 = not available
+    static uint16_t buf[16 * 32] __attribute__((aligned(64)));
+    float out[16 * 16];
+    double best = 0;
+    for (int rep = 0; rep < 3; rep++) {
+        double t0 = now();
+#pragma omp parallel num_threads(threads)
+        {
+            TileConfig c;
+            memset(&c, 0, sizeof c);
+            c.palette = 1;
+            for (int i = 0; i < 8; i++) { c.colsb[i] = 64; c.rows[i] = 16; }
+            _tile_loadconfig(&c);
+            _tile_loadd(4, buf, 64); _tile_loadd(5, buf, 64); _tile_loadd(6, buf, 64); _tile_loadd(7, buf, 64);
+            _tile_zero(0); _tile_zero(1); _tile_zero(2); _tile_zero(3);
+            for (long i = 0; i < iters; i++) {
+                _tile_dpbf16ps(0, 4, 6);
+                _tile_dpbf16ps(1, 4, 7);
+                _tile_dpbf16ps(2, 5, 6);
+                _tile_dpbf16ps(3, 5, 7);
+            }
+            _tile_stored(0, out, 64);
+            _tile_release();
+        }
+        double f = (double)threads * iters * 4 * 16384 / (now() - t0);
+        if (f > best) best = f;
+    }
+    return best;
+}
+#endif
 
 // STREAM-style triad a[i] = b[i] + s*c[i]. Bytes counted as 3 arrays x 4 B (write-allocate traffic is not counted,
 // matching STREAM's convention; real DRAM traffic is ~4/3 of this unless the compiler emits non-temporal stores).
@@ -139,12 +183,18 @@ int main(int argc, char **argv) {
     printf("peak fp32: 1 thread %.1f GFLOP/s, %d threads %.1f GFLOP/s\n", f1 / 1e9, nt, fn / 1e9);
     printf("triad bw:  1 thread %.1f GB/s,     %d threads %.1f GB/s\n", bw1 / 1e9, nt, bwn / 1e9);
     printf("ridge point (all threads): %.1f FLOP/byte\n", fn / bwn);
+    double amx = 0;
+#if defined(__AMX_BF16__)
+    amx = amx_peak(nt, 2000000);
+    if (amx > 0) printf("AMX bf16:  %d threads %.2f TFLOP/s (ridge %.0f FLOP/byte)\n", nt, amx / 1e12, amx / bwn);
+#endif
 
     FILE *f = fopen(out, "w");
     if (!f) { perror(out); return 1; }
     fprintf(f, "{\n  \"name\": \"cpu (%s, %d threads)\",\n  \"isa\": \"%s\",\n  \"threads\": %d,\n", ISA, nt, ISA, nt);
     fprintf(f, "  \"peak_flops\": %.4g,\n  \"peak_flops_1t\": %.4g,\n  \"dram_bw\": %.4g,\n  \"dram_bw_1t\": %.4g,\n",
             fn, f1, bwn, bw1);
+    if (amx > 0) fprintf(f, "  \"peak_flops_amx_bf16\": %.4g,\n", amx);
     fprintf(f, "  \"hierarchy_read_bw_1t\": [\n");
     size_t sizes[] = {16 << 10, 32 << 10, 128 << 10, 512 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20, 512 << 20};
     int ns = sizeof sizes / sizeof sizes[0];

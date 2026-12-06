@@ -1,11 +1,28 @@
 {
   "version": "v2_blocked",
   "note": "cache-blocked matmul: C tile in L1, W tile in L2",
-  "T": 1024, "d": 768, "H": 12, "F": 3072,
-  "seconds": 0.855027,
-  "flops": 1.61887e+10,
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "fp32",
+  "seconds": 1.13343,
+  "flops": 16188700000.0,
   "max_abs_err": 4.35e-06,
   "correct": true,
-  "runs": 4,
-  "ops": {"ln1": 0.00133756, "qkv": 0.1294, "attention": 0.28079, "attn_out+res": 0.0408083, "ln2": 0.00130411, "fc1+gelu": 0.237472, "fc2+res": 0.163911}
+  "runs": 3,
+  "ops": {
+    "ln1": 0.00164026,
+    "qkv": 0.226249,
+    "attention": 0.281697,
+    "attn_out+res": 0.0668843,
+    "ln2": 0.0012665,
+    "fc1+gelu": 0.320514,
+    "fc2+res": 0.235181
+  },
+  "process_runs_seconds": [
+    1.06517,
+    1.13343,
+    1.15457
+  ]
 }

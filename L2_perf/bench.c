@@ -6,6 +6,11 @@
 // shared machine), per-op times from that run, GFLOP/s, and the max error against the float64 reference.
 #include "common.h"
 
+// A version may define its own error tolerance (v7 runs the matmuls in BF16). It is a weak reference: versions that
+// don't define it leave its address NULL and get the FP32 default.
+extern const double VERSION_TOL __attribute__((weak));
+extern const char *const VERSION_PRECISION __attribute__((weak));  // "bf16" for the AMX versions; default "fp32"
+
 static float *take(float **cur, size_t n) {
     float *p = *cur;
     *cur += n;
@@ -80,7 +85,8 @@ int main(int argc, char **argv) {
         if (!(e <= max_err)) max_err = e;  // NaN-propagating max
         if (fabs(L.y_ref[i]) > ref_max) ref_max = fabs(L.y_ref[i]);
     }
-    int ok = max_err < 1e-3;
+    double tol = &VERSION_TOL ? VERSION_TOL : 1e-3;
+    int ok = max_err < tol;
     double fl = total_flops(&L);
 
     printf("%-14s %9.2f ms  %7.1f GFLOP/s  max_err %.1e %s  (%d runs)\n", VERSION, best * 1e3, fl / best / 1e9,
@@ -92,6 +98,7 @@ int main(int argc, char **argv) {
         if (!f) { perror(out_json); return 1; }
         fprintf(f, "{\n  \"version\": \"%s\",\n  \"note\": \"%s\",\n  \"T\": %d, \"d\": %d, \"H\": %d, \"F\": %d,\n",
                 VERSION, VERSION_NOTE, L.T, L.d, L.H, L.F);
+        fprintf(f, "  \"precision\": \"%s\",\n", &VERSION_PRECISION ? VERSION_PRECISION : "fp32");
         fprintf(f, "  \"seconds\": %.6g,\n  \"flops\": %.6g,\n  \"max_abs_err\": %.3g,\n  \"correct\": %s,\n",
                 best, fl, max_err, ok ? "true" : "false");
         fprintf(f, "  \"runs\": %d,\n  \"ops\": {", runs);

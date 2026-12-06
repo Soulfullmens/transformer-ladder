@@ -39,33 +39,45 @@ def load_results(pattern: str) -> list[dict]:
     return out
 
 
-def attainable(hw: dict, intensity: float) -> float:
-    return min(hw["peak_flops"], intensity * hw["dram_bw"])
+def roof(hw: dict, r: dict | None = None) -> float:
+    """Compute ceiling for a result: BF16 versions run on the matrix engine (AMX) when the machine has one."""
+    if r is not None and r.get("precision") == "bf16" and "peak_flops_amx_bf16" in hw:
+        return hw["peak_flops_amx_bf16"]
+    return hw["peak_flops"]
+
+
+def el_bytes(r: dict, default: int) -> int:
+    return 2 if r.get("precision") == "bf16" else default
+
+
+def attainable(hw: dict, intensity: float, r: dict | None = None) -> float:
+    return min(roof(hw, r), intensity * hw["dram_bw"])
 
 
 def summarize(hw: dict, results: list[dict], bytes_per_el: int) -> str:
-    lines = [f"roof: {hw['peak_flops'] / 1e9:.0f} GFLOP/s, {hw['dram_bw'] / 1e9:.1f} GB/s, "
-             f"ridge {hw['peak_flops'] / hw['dram_bw']:.1f} FLOP/B", ""]
-    lines.append(f"{'version':<16}{'ms':>9}{'GFLOP/s':>10}{'% of roof':>11}")
+    lines = [f"roofs: FP32 {hw['peak_flops'] / 1e9:.0f} GFLOP/s"
+             + (f", AMX BF16 {hw['peak_flops_amx_bf16'] / 1e9:.0f} GFLOP/s" if "peak_flops_amx_bf16" in hw else "")
+             + f", DRAM {hw['dram_bw'] / 1e9:.1f} GB/s", ""]
+    lines.append(f"{'version':<18}{'prec':>5}{'ms':>10}{'GFLOP/s':>10}{'% of roof':>11}")
     for r in results:
         cfg = LayerConfig(T=r["T"], d=r["d"], H=r["H"], F=r["F"])
-        inv = op_inventory(cfg, bytes_per_el)
+        inv = op_inventory(cfg, el_bytes(r, bytes_per_el))
         fl = sum(o["flops"] for o in inv)
         by = sum(o["bytes"] for o in inv)
         perf = fl / r["seconds"]
-        lines.append(f"{r['version']:<16}{r['seconds'] * 1e3:>9.2f}{perf / 1e9:>10.1f}"
-                     f"{100 * perf / attainable(hw, fl / by):>10.1f}%")
+        lines.append(f"{r['version']:<18}{r.get('precision', 'fp32'):>5}{r['seconds'] * 1e3:>10.2f}{perf / 1e9:>10.1f}"
+                     f"{100 * perf / attainable(hw, fl / by, r):>10.1f}%")
     best = min(results, key=lambda r: r["seconds"])
     lines += ["", f"per-op, {best['version']}:", f"{'op':<14}{'FLOP/B':>8}{'GFLOP/s':>10}{'% of roof':>11}{'bound':>9}"]
     cfg = LayerConfig(T=best["T"], d=best["d"], H=best["H"], F=best["F"])
-    for o in op_inventory(cfg, bytes_per_el):
+    for o in op_inventory(cfg, el_bytes(best, bytes_per_el)):
         t = best["ops"].get(o["op"])
         if not t:
             continue
         perf = o["flops"] / t
-        bound = "memory" if o["intensity"] < hw["peak_flops"] / hw["dram_bw"] else "compute"
+        bound = "memory" if o["intensity"] < roof(hw, best) / hw["dram_bw"] else "compute"
         lines.append(f"{o['op']:<14}{o['intensity']:>8.1f}{perf / 1e9:>10.1f}"
-                     f"{100 * perf / attainable(hw, o['intensity']):>10.1f}%{bound:>9}")
+                     f"{100 * perf / attainable(hw, o['intensity'], best):>10.1f}%{bound:>9}")
     return "\n".join(lines)
 
 
@@ -87,11 +99,20 @@ def _axes(ax, hw: dict, title: str) -> None:
     x = np.logspace(-1, 3.5, 200)
     ax.loglog(x, [attainable(hw, i) / 1e9 for i in x], color=INK, lw=2)
     ridge = hw["peak_flops"] / hw["dram_bw"]
-    ax.annotate(f"peak {hw['peak_flops'] / 1e9:.0f} GFLOP/s", (x[-1], hw["peak_flops"] / 1e9), ha="right",
-                va="bottom", color=INK2, fontsize=9, xytext=(0, 4), textcoords="offset points")
+    if "peak_flops_amx_bf16" in hw:  # label just right of the ridge, clear of the points further right
+        ax.annotate(f"FP32 {hw['peak_flops'] / 1e9:.0f}", (ridge, hw["peak_flops"] / 1e9), ha="left",
+                    va="bottom", color=INK2, fontsize=9, xytext=(6, 3), textcoords="offset points")
+    else:
+        ax.annotate(f"peak {hw['peak_flops'] / 1e9:.0f} GFLOP/s", (x[-1], hw["peak_flops"] / 1e9), ha="right",
+                    va="bottom", color=INK2, fontsize=9, xytext=(0, 4), textcoords="offset points")
     ax.annotate(f"DRAM {hw['dram_bw'] / 1e9:.0f} GB/s", (0.3, 0.3 * hw["dram_bw"] / 1e9), color=INK2, fontsize=9,
                 xytext=(6, -12), textcoords="offset points")
     ax.axvline(ridge, color=GRID, lw=1, zorder=0)
+    if "peak_flops_amx_bf16" in hw:
+        amx = hw["peak_flops_amx_bf16"]
+        ax.loglog(x, [min(amx, i * hw["dram_bw"]) / 1e9 for i in x], color=INK, lw=1.2, ls="--")
+        ax.annotate(f"AMX BF16 {amx / 1e12:.1f} TFLOP/s", (x[-1], amx / 1e9), ha="right", va="bottom", color=INK2,
+                    fontsize=9, xytext=(0, 4), textcoords="offset points")
     ax.set_xlabel("arithmetic intensity (FLOP / byte of compulsory DRAM traffic)", color=INK2)
     ax.set_ylabel("GFLOP/s", color=INK2)
     ax.set_title(title, color=INK, loc="left", fontsize=11)
@@ -113,27 +134,33 @@ def plot(hw: dict, results: list[dict], bytes_per_el: int, out: Path, label: str
     pts = []
     for r in results:
         cfg = LayerConfig(T=r["T"], d=r["d"], H=r["H"], F=r["F"])
-        inv = op_inventory(cfg, bytes_per_el)
+        inv = op_inventory(cfg, el_bytes(r, bytes_per_el))
         ai = sum(o["flops"] for o in inv) / sum(o["bytes"] for o in inv)
         perf = sum(o["flops"] for o in inv) / r["seconds"] / 1e9
-        a1.plot(ai, perf, "o", ms=8, color=BLUE, mec="white", mew=2, zorder=3)
-        pts.append((ai, perf, f"{r['version']}  {perf:.1f} GFLOP/s"))
-    _label_column(a1, pts, pts[0][0] * 2.2, min_ratio=1.5)
+        a1.plot(ai, perf, "o", ms=8, color=ORANGE if r.get("precision") == "bf16" else BLUE, mec="white", mew=2,
+                zorder=3)
+        pts.append((ai, perf, f"{r['version']}  {perf:,.0f}"))
+    _label_column(a1, pts, max(p[0] for p in pts) * 2.2, min_ratio=1.45)
+    a1.plot([], [], "o", color=BLUE, label="FP32 (vector FMA)")
+    if any(r.get("precision") == "bf16" for r in results):
+        a1.plot([], [], "o", color=ORANGE, label="BF16 (AMX)")
+    a1.legend(loc="upper left", frameon=False, fontsize=8)
     # Right: each op of the fastest version, at its own intensity.
     best = min(results, key=lambda r: r["seconds"])
     _axes(a2, hw, f"Per op, {best['version']} ({label})")
     cfg = LayerConfig(T=best["T"], d=best["d"], H=best["H"], F=best["F"])
     hi, lo = [], []
-    for o in op_inventory(cfg, bytes_per_el):
+    for o in op_inventory(cfg, el_bytes(best, bytes_per_el)):
         t = best["ops"].get(o["op"])
         if not t:
             continue
         perf = o["flops"] / t / 1e9
-        a2.plot(o["intensity"], perf, "o", ms=8, color=ORANGE, mec="white", mew=2, zorder=3)
+        color = ORANGE if best.get("precision") == "bf16" else BLUE
+        a2.plot(o["intensity"], perf, "o", ms=8, color=color, mec="white", mew=2, zorder=3)
         (hi if o["intensity"] > 10 else lo).append((o["intensity"], perf, f"{o['op']}  {perf:.0f}"))
     if hi:
-        _label_column(a2, hi, 450.0, min_ratio=1.25)
-        a2.set_ylim(top=hw["peak_flops"] / 1e9 * 1.6)
+        _label_column(a2, hi, max(p[0] for p in hi) * 2.5, min_ratio=1.25)
+        a2.set_ylim(top=roof(hw, best) / 1e9 * 1.6)
     if lo:
         _label_column(a2, lo, 3.0, min_ratio=1.4)
     fig.tight_layout()
@@ -152,7 +179,12 @@ def plot_speedup(results: list[dict], out: Path) -> None:
     fig, ax = plt.subplots(figsize=(8, 0.45 * len(results) + 1.2), dpi=150)
     names = [r["version"] for r in results][::-1]
     ms = [r["seconds"] * 1e3 for r in results][::-1]
-    ax.barh(names, ms, color=BLUE, height=0.6)
+    colors = [ORANGE if r.get("precision") == "bf16" else BLUE for r in results][::-1]
+    ax.barh(names, ms, color=colors, height=0.6)
+    if ORANGE in colors:
+        ax.barh([], [], color=BLUE, label="FP32")
+        ax.barh([], [], color=ORANGE, label="BF16 (AMX)")
+        ax.legend(loc="lower right", frameon=False, fontsize=8)
     ax.set_xscale("log")
     for n, v in zip(names, ms, strict=True):
         ax.annotate(f"{v:,.1f} ms   {base * 1e3 / v:,.0f}x", (v, n), xytext=(6, 0), textcoords="offset points",

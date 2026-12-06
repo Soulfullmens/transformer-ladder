@@ -1,0 +1,28 @@
+{
+  "version": "v7_amx",
+  "note": "matmuls on the AMX matrix engine in BF16 (FP32 accumulate), weights pre-packed once",
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "bf16",
+  "seconds": 0.0132609,
+  "flops": 16188700000.0,
+  "max_abs_err": 0.00644,
+  "correct": true,
+  "runs": 50,
+  "ops": {
+    "ln1": 0.000165355,
+    "qkv": 0.00139077,
+    "attention": 0.00572682,
+    "attn_out+res": 0.000606294,
+    "ln2": 0.000159039,
+    "fc1+gelu": 0.00220133,
+    "fc2+res": 0.00301007
+  },
+  "process_runs_seconds": [
+    0.0129826,
+    0.0132609,
+    0.0141099
+  ]
+}

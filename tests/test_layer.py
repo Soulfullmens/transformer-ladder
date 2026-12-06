@@ -64,22 +64,24 @@ def test_inventory_counts_every_weight_once():
     assert mm == 2 * cfg.T * n_weights + epilogues
 
 
-def _has_avx512():
+def _cpu_has(flag):
     try:
-        return "avx512f" in Path("/proc/cpuinfo").read_text()
+        return flag in Path("/proc/cpuinfo").read_text().split()
     except OSError:
         return False
 
 
 @pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
 @pytest.mark.parametrize("version", ["v0_naive", "v1_loop_order", "v2_blocked", "v3_microkernel", "v4_flash_attn",
-                                     "v5_fused", "v6_openmp"])
+                                     "v5_fused", "v6_openmp", "v7_amx", "v8_amx_attention"])
 def test_c_versions_match_golden(version, tmp_path_factory):
-    if version >= "v3" and not _has_avx512():
+    if version >= "v3" and not _cpu_has("avx512f"):
         pytest.skip("v3+ use AVX-512 intrinsics")
+    if version >= "v7" and not _cpu_has("amx_bf16"):
+        pytest.skip("v7+ need Intel AMX")
     d = tmp_path_factory.getbasetemp()
     golden = d / "golden_T64.bin"
-    if not golden.exists():  # T = 64: small, and 64 rows is not a multiple of the 12-row microkernel (edge tiles)
+    if not golden.exists():  # T = 64: small; 64 rows is not a multiple of v3's 12-row microkernel (edge tiles)
         layer.write_golden(layer.LayerConfig(T=64), golden)
     src = ROOT / "L2_perf"
     exe = tmp_path_factory.mktemp(version) / version

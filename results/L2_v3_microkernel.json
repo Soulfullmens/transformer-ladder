@@ -1,11 +1,28 @@
 {
   "version": "v3_microkernel",
   "note": "packed A/W + 12x32 AVX-512 register-blocked microkernel",
-  "T": 1024, "d": 768, "H": 12, "F": 3072,
-  "seconds": 0.454723,
-  "flops": 1.61887e+10,
+  "T": 1024,
+  "d": 768,
+  "H": 12,
+  "F": 3072,
+  "precision": "fp32",
+  "seconds": 0.444237,
+  "flops": 16188700000.0,
   "max_abs_err": 1.31e-06,
   "correct": true,
-  "runs": 6,
-  "ops": {"ln1": 0.00131775, "qkv": 0.0342532, "attention": 0.272462, "attn_out+res": 0.0114094, "ln2": 0.00123947, "fc1+gelu": 0.0953765, "fc2+res": 0.0386615}
+  "runs": 7,
+  "ops": {
+    "ln1": 0.00122571,
+    "qkv": 0.0315977,
+    "attention": 0.273491,
+    "attn_out+res": 0.0101894,
+    "ln2": 0.00108672,
+    "fc1+gelu": 0.091773,
+    "fc2+res": 0.0348709
+  },
+  "process_runs_seconds": [
+    0.442625,
+    0.444237,
+    0.454179
+  ]
 }

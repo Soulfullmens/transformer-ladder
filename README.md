@@ -14,7 +14,11 @@ input/weights/output file that every implementation (C, CUDA, Triton, multi-GPU)
 
 ## Results so far
 
-**CPU, 4 cores, AVX-512 ([Layer 2 log](L2_perf/LOG.md)): 63.4 s → 42.8 ms, 1,481×, at 55% of the measured FMA roof.**
+**CPU, 4 cores ([Layer 2 log](L2_perf/LOG.md)): 48.6 s → 10.4 ms, 4,691× faster.** In FP32 on the AVX-512 vector
+units it reaches 50% of the measured roof (39.9 ms, 1,218×). Then the matmuls *and* FlashAttention move onto the CPU's
+built-in matrix engine (Intel AMX, BF16), the CPU's version of a GPU tensor core, for another 3.9×. On the roofline,
+that faster engine moves the ridge point from 19 to 307 FLOP/byte and turns attention memory-bound, the same shift
+that drove FlashAttention-4 on GPUs.
 
 ![speedup](results/speedup_cpu.png)
 ![CPU roofline](results/roofline_cpu.png)
@@ -31,7 +35,7 @@ the CUDA ring all-reduce vs NCCL are written and compile clean for sm_75. **They
 | # | Layer | What to learn | What gets built here | Status |
 |---|---|---|---|---|
 | 1 | [Computer architecture](L1_roofline/README.md) | pipelines, caches, memory hierarchy, roofline | measured CPU/GPU roofs; roofline tool; CUDA GEMM ladder on the layer's shapes | CPU done · GPU written, not run |
-| 2 | [Performance engineering](L2_perf/LOG.md) | profiling, vectorization, cache-aware code | the layer in C, 7 versions, every step measured and explained | **done: 1,481×** |
+| 2 | [Performance engineering](L2_perf/LOG.md) | profiling, vectorization, cache-aware code | the layer in C, 9 versions (FP32 vector → AMX matrix engine), every step measured and explained | **done: 4,691×** |
 | 3 | [Multi-GPU and interconnect](L3_allreduce/README.md) | all-reduce, NCCL, MPI, RDMA, NVLink | ring all-reduce over MPI and over CUDA, vs MPI and NCCL | MPI done · GPU written, not run |
 | 4 | [Compilers for AI](L4_compilers/README.md) | how PyTorch becomes kernels | fused Triton kernels for the layer; one compiler pass | planned |
 | 5 | [Chip design](L5_chip/README.md) | Verilog, systolic arrays | a tiny int8 systolic matmul array → Tiny Tapeout | gated on 1–3 |
@@ -45,7 +49,8 @@ until 1–3 are done.
 A single repo where this one layer is optimized at every level, with rooflines that show how close each version
 gets to the hardware's limit:
 
-- [x] **CPU:** the layer in C from 0.26 → 378 GFLOP/s, every step logged, per-op roofline
+- [x] **CPU:** the layer in C from 0.33 → 1,562 GFLOP/s, every step logged, per-op roofline against both the vector
+      and the matrix-engine roof
 - [ ] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
       op on the roofline, and the whole layer compared against PyTorch eager and `torch.compile`
 - [ ] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output
@@ -58,7 +63,7 @@ gets to the hardware's limit:
 ```
   spec/layer.py           the layer: reference forward, FLOP/byte inventory per op, golden file writer
   L1_roofline/            cpu_peak.c, roofline.py, cuda/{peak,gemm}.cu
-  L2_perf/                v0_naive.c … v6_openmp.c, bench.c, LOG.md
+  L2_perf/                v0_naive.c … v8_amx_attention.c, bench.c, median.py, LOG.md
   L3_allreduce/           ring_mpi.c, ring_cuda.cu, plot.py
   L4_compilers/ L5_chip/ L6_reading/   plans
   tools/cuda_check.sh     compile-check CUDA for sm_75 without a GPU (clang + ptxas)
@@ -82,8 +87,9 @@ make golden cpu-peak l2 roofline
 make mpi
 ```
 
-`v3` and later use AVX-512 intrinsics. On an AVX2-only laptop, v0–v2 run as-is. Porting the microkernel to AVX2
-(6 × 16 tile, 12 ymm accumulators) is a good exercise.
+`v3` and later use AVX-512 intrinsics, and `v7`/`v8` need Intel AMX (Sapphire Rapids or newer Xeons). On other
+machines, build only the versions your CPU supports, e.g. `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
+Porting the v3 microkernel to AVX2 (6 × 16 tile, 12 ymm accumulators) is a good exercise.
 
 ### Running on Kaggle (GPU)
 
@@ -107,8 +113,9 @@ If a kernel prints `WRONG`, it disagreed with cuBLAS or with the exact all-reduc
   come from the 4-core AVX-512 VM described at the top of the [Layer 2 log](L2_perf/LOG.md); GPU JSONs record the
   device name and the run prints driver and clocks.
 - Rooflines use **measured** roofs (`cpu_peak.c`, `peak.cu`), not marketing peaks.
-- Shared cloud machines are noisy (this VM: ~15–25% between invocations). Say so, and don't claim gains smaller than
-  the noise.
+- Shared cloud machines are noisy (this VM: 5–35% between processes, and even the measured peaks move between
+  days). Each version is run as 3 separate processes and the median is kept; all tables come from one session. Don't
+  claim gains smaller than the noise.
 
 ## Related project
 
