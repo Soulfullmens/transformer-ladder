@@ -34,9 +34,11 @@ matches the library `MPI_Allreduce`, and is 2.5–3.5× faster than a naive redu
 
 ![training](results/L3b_training.png)
 
-**GPU (T4):** the GEMM ladder (naive → tiled → register-tiled → tensor cores vs cuBLAS), peak microbenchmarks, and
-the CUDA ring all-reduce vs NCCL are written and compile clean for sm_75. **They haven't run on a GPU yet**
-(see [Running on Kaggle](#running-on-kaggle-gpu)).
+**GPU (T4, first run, [log](results/T4_run1_log.txt)):** every kernel is correct on real hardware. The GEMM ladder
+on the fc1 shape goes naive 0.42 → shared-memory tiles 0.84 → register tiles 3.6 TFLOP/s (59% of cuBLAS FP32), and
+hand-written tensor cores (WMMA, FP16) reach 15.5 TFLOP/s against cuBLAS's 26.1. The ring all-reduce is exact at every
+size (24 GB/s bus bandwidth on one GPU). That run also caught a bug in the peak benchmark (an impossible 109 TFLOP/s
+tensor-core "peak"), now fixed. Re-run, and 2-GPU NCCL comparison, pending.
 
 ## The ladder
 

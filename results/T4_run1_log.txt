@@ -1,0 +1,56 @@
+First GPU run: Kaggle, Tesla T4 (only GPU 0 was visible, so the all-reduce ran as 4 virtual ranks on one GPU).
+Pasted from the notebook output, unedited.
+
+KNOWN BUG IN THIS RUN: "fp16 tensor core: 109.30 TFLOP/s" is impossible (a T4's maximum is 65 TFLOP/s). peak.cu read
+only x[0] of each accumulator fragment, which likely let the compiler drop half of the tensor-core instructions.
+Fixed in peak.cu after this run, which also now reports the SM clock it measured. The % of roof column below is
+relative to the bad 109 TFLOP/s roof for the fp16 rows and to the low 6.12 TFLOP/s FP32 roof for the others
+(cuBLAS beat it: 109% on fc2). All kernel timings and correctness checks are unaffected.
+
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+fp32 FMA:            6.12 TFLOP/s
+fp16 tensor core:  109.30 TFLOP/s (fp32 accumulate)
+DRAM copy:          226.7 GB/s
+ridge points: fp32 27.0 FLOP/B, tensor 482.2 FLOP/B
+
+qkv  k0_naive           8.710 ms      416 GFLOP/s  rel_err 1.1e-06 OK
+qkv  k1_smem            4.171 ms      869 GFLOP/s  rel_err 1.1e-06 OK
+qkv  k2_regtile         1.098 ms     3301 GFLOP/s  rel_err 1.1e-06 OK
+qkv  cublas_sgemm       0.610 ms     5938 GFLOP/s  rel_err 0.0e+00 OK
+qkv  k3_wmma_fp16       0.215 ms    16865 GFLOP/s  rel_err 2.7e-04 OK
+qkv  cublas_fp16_tc     0.121 ms    29912 GFLOP/s  rel_err 2.7e-04 OK
+fc1  k0_naive          11.600 ms      417 GFLOP/s  rel_err 1.2e-06 OK
+fc1  k1_smem            5.770 ms      837 GFLOP/s  rel_err 1.2e-06 OK
+fc1  k2_regtile         1.346 ms     3590 GFLOP/s  rel_err 1.2e-06 OK
+fc1  cublas_sgemm       0.794 ms     6088 GFLOP/s  rel_err 0.0e+00 OK
+fc1  k3_wmma_fp16       0.311 ms    15538 GFLOP/s  rel_err 2.8e-04 OK
+fc1  cublas_fp16_tc     0.185 ms    26115 GFLOP/s  rel_err 2.8e-04 OK
+fc2  k0_naive          11.590 ms      417 GFLOP/s  rel_err 2.5e-06 OK
+fc2  k1_smem            5.485 ms      881 GFLOP/s  rel_err 2.5e-06 OK
+fc2  k2_regtile         2.003 ms     2412 GFLOP/s  rel_err 2.5e-06 OK
+fc2  cublas_sgemm       0.725 ms     6665 GFLOP/s  rel_err 0.0e+00 OK
+fc2  k3_wmma_fp16       0.297 ms    16271 GFLOP/s  rel_err 3.0e-04 OK
+fc2  cublas_fp16_tc     0.198 ms    24393 GFLOP/s  rel_err 3.0e-04 OK
+
+4 ranks on GPU 0 (virtual)
+  GPU 0: Tesla T4
+peer access between ring neighbours: n/a (same device)
+       bytes algorithm     time_us  busbw GB/s check
+        4096 ring_copy       140.5        0.04 OK
+        4096 ring_p2p         96.7        0.06 OK
+       16384 ring_copy       139.3        0.18 OK
+       16384 ring_p2p         94.1        0.26 OK
+       65536 ring_copy       138.5        0.71 OK
+       65536 ring_p2p         97.1        1.01 OK
+      262144 ring_copy       137.7        2.85 OK
+      262144 ring_p2p         96.2        4.09 OK
+     1048576 ring_copy       142.7       11.02 OK
+     1048576 ring_p2p         92.4       17.01 OK
+     4194304 ring_copy       358.0       17.57 OK
+     4194304 ring_p2p        264.8       23.76 OK
+    16777216 ring_copy      1461.3       17.22 OK
+    16777216 ring_p2p       1038.5       24.23 OK
+    67108864 ring_copy      5867.0       17.16 OK
+    67108864 ring_p2p       4213.7       23.89 OK
+   268435456 ring_copy     23973.7       16.80 OK
+   268435456 ring_p2p      17462.6       23.06 OK
