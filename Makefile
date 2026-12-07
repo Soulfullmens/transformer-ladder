@@ -6,6 +6,8 @@
 #   make l2          build + time every C version of the layer           -> results/L2_*.json
 #   make roofline    roofline + speedup plots from the above             -> results/*.png
 #   make mpi         ring all-reduce vs naive vs MPI_Allreduce, 4 ranks  -> results/L3_mpi_4ranks.json
+#   make gradcheck   C backward pass vs the float64 NumPy backward
+#   make dp          data-parallel training (DDP, overlap, ZeRO-1) on 1/2/4 ranks -> results/L3b_*
 #
 # GPU (Kaggle "GPU T4 x2" or Colab T4; needs nvcc, cuBLAS, NCCL):
 #   make gpu         T4 peaks, GEMM ladder, ring all-reduce vs NCCL, and their rooflines
@@ -34,10 +36,19 @@ mpi: | bin
 	mpirun $(MPIFLAGS) --oversubscribe -np $(NP) bin/ring_mpi $(R)/L3_mpi_$(NP)ranks.json
 	$(PY) L3_allreduce/plot.py $(R)/L3_mpi_$(NP)ranks.json
 
+gradcheck: | bin
+	$(PY) spec/layer.py --golden-grad --T 256
+	gcc -O3 -march=native -Wall L3b_data_parallel/gradcheck.c -o bin/gradcheck -lm
+	bin/gradcheck data/golden_grad_T256.bin
+
+dp: | bin
+	MPIFLAGS="$(MPIFLAGS)" $(PY) L3b_data_parallel/run.py
+	$(PY) L3b_data_parallel/plot.py
+
 gpu: | bin
 	$(NVCC) -O3 -arch=$(ARCH) L1_roofline/cuda/peak.cu -o bin/peak
 	$(NVCC) -O3 -arch=$(ARCH) L1_roofline/cuda/gemm.cu -lcublas -o bin/gemm
-	$(NVCC) -O3 -arch=$(ARCH) L3_allreduce/ring_cuda.cu -lnccl -o bin/ring_cuda
+	$(NVCC) -O3 -arch=$(ARCH) L3_allreduce/ring_cuda.cu $$(sh tools/nccl_flags.sh) -o bin/ring_cuda
 	bin/peak $(R)/T4_peak.json
 	bin/gemm $(R)/T4_gemm.json
 	$(PY) L1_roofline/roofline.py --hw $(R)/T4_peak.json --points $(R)/T4_gemm.json
@@ -48,4 +59,4 @@ gpu: | bin
 bin:
 	mkdir -p bin
 
-.PHONY: golden cpu-peak l2 roofline mpi gpu
+.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu

@@ -26,6 +26,14 @@ that drove FlashAttention-4 on GPUs.
 **All-reduce, 4 MPI ranks ([Layer 3](L3_allreduce/README.md)):** a hand-written ring is correct at every size,
 matches the library `MPI_Allreduce`, and is 2.5–3.5× faster than a naive reduce-to-root on large messages.
 
+**Training on several processes ([Layer 3b](L3b_data_parallel/README.md)):** the layer's backward pass in NumPy
+(checked by finite differences) and in C (within 1e-6 of NumPy), then data-parallel training with *our* ring: 1, 2 or
+4 processes give the same loss curve (to 5e-9). Overlapping communication with the backward pass hides it, but on a
+4-core CPU the communication thread steals compute. ZeRO-1 (each process updates only 1/P of the weights) wins:
+**88% weak-scaling efficiency at 4 ranks** vs 80% for plain all-reduce.
+
+![training](results/L3b_training.png)
+
 **GPU (T4):** the GEMM ladder (naive → tiled → register-tiled → tensor cores vs cuBLAS), peak microbenchmarks, and
 the CUDA ring all-reduce vs NCCL are written and compile clean for sm_75. **They haven't run on a GPU yet**
 (see [Running on Kaggle](#running-on-kaggle-gpu)).
@@ -36,7 +44,7 @@ the CUDA ring all-reduce vs NCCL are written and compile clean for sm_75. **They
 |---|---|---|---|---|
 | 1 | [Computer architecture](L1_roofline/README.md) | pipelines, caches, memory hierarchy, roofline | measured CPU/GPU roofs; roofline tool; CUDA GEMM ladder on the layer's shapes | CPU done · GPU written, not run |
 | 2 | [Performance engineering](L2_perf/LOG.md) | profiling, vectorization, cache-aware code | the layer in C, 9 versions (FP32 vector → AMX matrix engine), every step measured and explained | **done: 4,691×** |
-| 3 | [Multi-GPU and interconnect](L3_allreduce/README.md) | all-reduce, NCCL, MPI, RDMA, NVLink | ring all-reduce over MPI and over CUDA, vs MPI and NCCL | MPI done · GPU written, not run |
+| 3 | [Multi-GPU and interconnect](L3_allreduce/README.md) | all-reduce, NCCL, MPI, RDMA, NVLink | ring all-reduce over MPI and over CUDA, vs MPI and NCCL; [data-parallel training](L3b_data_parallel/README.md) with overlap and ZeRO-1 | MPI + CPU training done · GPU written, not run |
 | 4 | [Compilers for AI](L4_compilers/README.md) | how PyTorch becomes kernels | fused Triton kernels for the layer; one compiler pass | planned |
 | 5 | [Chip design](L5_chip/README.md) | Verilog, systolic arrays | a tiny int8 systolic matmul array → Tiny Tapeout | gated on 1–3 |
 | 6 | [Stay current](L6_reading/README.md) | where the industry is going | a weekly deep-dive log | log started |
@@ -54,8 +62,9 @@ gets to the hardware's limit:
 - [ ] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
       op on the roofline, and the whole layer compared against PyTorch eager and `torch.compile`
 - [ ] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output
-- [ ] **Multiple GPUs:** your ring all-reduce vs NCCL on 2 GPUs. Then the layer's data-parallel training step with
-      gradient all-reduce overlapped with compute, plus scaling efficiency
+- [x] **Multiple processes (CPU):** backward pass, data-parallel training with our ring all-reduce, bucketed
+      overlap and ZeRO-1, scaling efficiency and a time breakdown
+- [ ] **Multiple GPUs:** your ring all-reduce vs NCCL on 2 GPUs (written, needs a GPU run)
 - [ ] **One-page summary:** a table of version → time → % of roof at every level, and the three biggest lessons
 
 ## Layout
@@ -64,7 +73,8 @@ gets to the hardware's limit:
   spec/layer.py           the layer: reference forward, FLOP/byte inventory per op, golden file writer
   L1_roofline/            cpu_peak.c, roofline.py, cuda/{peak,gemm}.cu
   L2_perf/                v0_naive.c … v8_amx_attention.c, bench.c, median.py, LOG.md
-  L3_allreduce/           ring_mpi.c, ring_cuda.cu, plot.py
+  L3_allreduce/           ring.h (the ring), ring_mpi.c, ring_cuda.cu, plot.py
+  L3b_data_parallel/      layer_train.h (forward+backward in C), gradcheck.c, dp_train.c, run.py, plot.py
   L4_compilers/ L5_chip/ L6_reading/   plans
   tools/cuda_check.sh     compile-check CUDA for sm_75 without a GPU (clang + ptxas)
   results/                measured JSON + plots (committed; each file says which machine)
@@ -87,6 +97,12 @@ make golden cpu-peak l2 roofline
 make mpi
 ```
 
+```bash
+make gradcheck dp
+```
+
+Running as root (e.g. in a container)? OpenMPI needs `make mpi dp MPIFLAGS=--allow-run-as-root`.
+
 `v3` and later use AVX-512 intrinsics, and `v7`/`v8` need Intel AMX (Sapphire Rapids or newer Xeons). On other
 machines, build only the versions your CPU supports, e.g. `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
 Porting the v3 microkernel to AVX2 (6 × 16 tile, 12 ymm accumulators) is a good exercise.
@@ -98,8 +114,7 @@ Porting the v3 microkernel to AVX2 (6 × 16 tile, 12 ymm accumulators) is a good
    ```bash
    !git clone https://github.com/Soulfullmens/transformer-ladder && cd transformer-ladder && make gpu
    ```
-   While the repo is private, Kaggle needs a GitHub token to clone it (store it as a Kaggle secret, never in the
-   notebook text). Or make the repo public: it's a portfolio project.
+   If NCCL isn't installed system-wide, `tools/nccl_flags.sh` finds the copy that PyTorch's pip package brings.
 3. Copy `results/T4_*.json`, `L3_cuda.json` and the `.png` files back into the repo and commit them. Write down the
    driver and CUDA versions the run printed: GPU numbers mean nothing without them.
 

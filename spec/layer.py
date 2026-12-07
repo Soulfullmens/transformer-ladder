@@ -11,6 +11,7 @@ script writes, and is put on a roofline using the FLOP and byte counts from `op_
     python spec/layer.py                 # print the op inventory for the default shape
     python spec/layer.py --golden        # write data/golden_T1024.bin
     python spec/layer.py --golden --T 128   # a small file for quick tests
+    python spec/layer.py --golden-grad --T 256   # reference gradients for the backward pass (L3b)
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 MAGIC = b"LDR1"
+GRAD_MAGIC = b"LDG1"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 # Order of arrays in the golden file. The C/CUDA loaders read them in exactly this order.
@@ -98,6 +100,62 @@ def forward(cfg: LayerConfig, x: np.ndarray, w: dict[str, np.ndarray]) -> np.nda
     return h + m @ w["w_2"] + w["b_2"]
 
 
+def _layernorm_backward(x: np.ndarray, g: np.ndarray, dy: np.ndarray, eps: float):
+    mu = x.mean(-1, keepdims=True)
+    rstd = 1.0 / np.sqrt(((x - mu) ** 2).mean(-1, keepdims=True) + eps)
+    xhat = (x - mu) * rstd
+    dxhat = dy * g
+    dx = rstd * (dxhat - dxhat.mean(-1, keepdims=True) - xhat * (dxhat * xhat).mean(-1, keepdims=True))
+    return dx, (dy * xhat).sum(0), dy.sum(0)
+
+
+def backward(cfg: LayerConfig, x: np.ndarray, w: dict[str, np.ndarray], dy: np.ndarray):
+    """Reference backward pass in float64: given dL/d(out), return dL/dx and dL/dw for every weight in w.
+
+    The derivation, op by op in reverse, is the same one the C implementation follows (L3b_data_parallel/train.c).
+    """
+    x = x.astype(np.float64)
+    dy = dy.astype(np.float64)
+    w = {k: v.astype(np.float64) for k, v in w.items()}
+    T, d, H, dh = cfg.T, cfg.d, cfg.H, cfg.dh
+    c = np.sqrt(2.0 / np.pi)
+
+    # forward, keeping what the backward needs
+    a = layernorm(x, w["ln1_g"], w["ln1_b"], cfg.eps)
+    qkv = a @ w["w_qkv"] + w["b_qkv"]
+    q, k, v = (qkv[:, i * d:(i + 1) * d].reshape(T, H, dh).transpose(1, 0, 2) for i in range(3))
+    s = q @ k.transpose(0, 2, 1) / np.sqrt(dh)
+    s = np.where(np.tril(np.ones((T, T), dtype=bool)), s, -np.inf)
+    p = np.exp(s - s.max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    att = (p @ v).transpose(1, 0, 2).reshape(T, d)
+    h = x + att @ w["w_o"] + w["b_o"]
+    m_in = layernorm(h, w["ln2_g"], w["ln2_b"], cfg.eps)
+    u = m_in @ w["w_1"] + w["b_1"]
+    t = np.tanh(c * (u + 0.044715 * u**3))
+    gl = 0.5 * u * (1 + t)
+
+    gr = {}
+    # out = h + gelu(u) W2 + b2
+    gr["w_2"], gr["b_2"] = gl.T @ dy, dy.sum(0)
+    du = (dy @ w["w_2"].T) * (0.5 * (1 + t) + 0.5 * u * (1 - t**2) * c * (1 + 3 * 0.044715 * u**2))
+    gr["w_1"], gr["b_1"] = m_in.T @ du, du.sum(0)
+    dh_ln, gr["ln2_g"], gr["ln2_b"] = _layernorm_backward(h, w["ln2_g"], du @ w["w_1"].T, cfg.eps)
+    dhid = dy + dh_ln
+    # h = x + att Wo + bo
+    gr["w_o"], gr["b_o"] = att.T @ dhid, dhid.sum(0)
+    do = (dhid @ w["w_o"].T).reshape(T, H, dh).transpose(1, 0, 2)
+    # attention, per head: o = p v,  p = softmax(q k^T / sqrt(dh))
+    dp = do @ v.transpose(0, 2, 1)
+    dv = p.transpose(0, 2, 1) @ do
+    ds = p * (dp - (dp * p).sum(-1, keepdims=True)) / np.sqrt(dh)
+    dq, dk = ds @ k, ds.transpose(0, 2, 1) @ q
+    dqkv = np.concatenate([z.transpose(1, 0, 2).reshape(T, d) for z in (dq, dk, dv)], axis=1)
+    gr["w_qkv"], gr["b_qkv"] = a.T @ dqkv, dqkv.sum(0)
+    dx_ln, gr["ln1_g"], gr["ln1_b"] = _layernorm_backward(x, w["ln1_g"], dqkv @ w["w_qkv"].T, cfg.eps)
+    return dhid + dx_ln, gr
+
+
 def op_inventory(cfg: LayerConfig, bytes_per_el: int = 4) -> list[dict]:
     """FLOPs and compulsory DRAM bytes for each op, assuming each op reads its inputs and writes its
     outputs exactly once (perfect caching inside the op, nothing kept between ops).
@@ -161,10 +219,30 @@ def read_golden(path: Path) -> tuple[LayerConfig, np.ndarray, dict[str, np.ndarr
     return cfg, x, w, y
 
 
+def write_golden_grad(cfg: LayerConfig, path: Path, seed: int = 0) -> Path:
+    """Inputs, weights, an upstream gradient dy, and the reference outputs y, dx and every weight gradient.
+
+    Layout: "LDG1", int32 T d H F, then float32 x, weights (WEIGHT_ORDER), dy, y, dx, grads (WEIGHT_ORDER).
+    """
+    x, w = make_params(cfg, seed)
+    dy = np.random.default_rng(seed + 1000).standard_normal((cfg.T, cfg.d)).astype(np.float32)
+    y = forward(cfg, x, w)
+    dx, g = backward(cfg, x, w, dy)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(GRAD_MAGIC)
+        f.write(struct.pack("<4i", cfg.T, cfg.d, cfg.H, cfg.F))
+        arrays = [x] + [w[n] for n in WEIGHT_ORDER] + [dy, y, dx] + [g[n] for n in WEIGHT_ORDER]
+        for a in arrays:
+            f.write(np.ascontiguousarray(a, dtype=np.float32).tobytes())
+    return path
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--T", type=int, default=1024)
     ap.add_argument("--golden", action="store_true", help="write the golden input/weights/output file")
+    ap.add_argument("--golden-grad", action="store_true", help="write the golden gradient file (backward pass)")
     ap.add_argument("--bytes", type=int, default=4, help="bytes per element for the inventory (2 for fp16)")
     args = ap.parse_args()
     cfg = LayerConfig(T=args.T)
@@ -179,6 +257,9 @@ def main() -> None:
 
     if args.golden:
         p = write_golden(cfg, DATA_DIR / f"golden_T{cfg.T}.bin")
+        print(f"wrote {p} ({p.stat().st_size / 1e6:.1f} MB)")
+    if args.golden_grad:
+        p = write_golden_grad(cfg, DATA_DIR / f"golden_grad_T{cfg.T}.bin")
         print(f"wrote {p} ({p.stat().st_size / 1e6:.1f} MB)")
 
 

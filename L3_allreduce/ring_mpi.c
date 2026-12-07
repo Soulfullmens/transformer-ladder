@@ -17,34 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void chunking(size_t n, int P, size_t *off, size_t *cnt) {
-    for (int i = 0; i < P; i++) {
-        off[i] = n * i / P;
-        cnt[i] = n * (i + 1) / P - off[i];
-    }
-}
-
-void ring_allreduce(float *buf, size_t n, float *tmp, MPI_Comm comm) {
-    int r, P;
-    MPI_Comm_rank(comm, &r);
-    MPI_Comm_size(comm, &P);
-    if (P == 1) return;
-    size_t off[256], cnt[256];
-    chunking(n, P, off, cnt);
-    int right = (r + 1) % P, left = (r - 1 + P) % P;
-    for (int s = 0; s < P - 1; s++) {  // reduce-scatter
-        int si = ((r - s) % P + P) % P, ri = ((r - s - 1) % P + P) % P;
-        MPI_Sendrecv(buf + off[si], (int)cnt[si], MPI_FLOAT, right, s, tmp, (int)cnt[ri], MPI_FLOAT, left, s, comm,
-                     MPI_STATUS_IGNORE);
-        float *dst = buf + off[ri];
-        for (size_t i = 0; i < cnt[ri]; i++) dst[i] += tmp[i];
-    }
-    for (int s = 0; s < P - 1; s++) {  // all-gather
-        int si = ((r + 1 - s) % P + P) % P, ri = ((r - s) % P + P) % P;
-        MPI_Sendrecv(buf + off[si], (int)cnt[si], MPI_FLOAT, right, 100 + s, buf + off[ri], (int)cnt[ri], MPI_FLOAT,
-                     left, 100 + s, comm, MPI_STATUS_IGNORE);
-    }
-}
+#include "ring.h"
 
 void naive_allreduce(float *buf, size_t n, float *tmp, MPI_Comm comm) {
     int r, P;

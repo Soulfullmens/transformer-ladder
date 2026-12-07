@@ -19,3 +19,5 @@ jobs:
           mkdir -p bin
           mpicc -O3 -Wall L3_allreduce/ring_mpi.c -o bin/ring_mpi
           mpirun --oversubscribe -np 4 bin/ring_mpi
+      - name: Data-parallel training equals single-process training (needs the MPI installed above)
+        run: pytest -q -k data_parallel
