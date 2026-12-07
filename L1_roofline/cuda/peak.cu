@@ -70,7 +70,9 @@ int main(int argc, char **argv) {
     double fp32 = 2.0 * 16 * it_f * thr * (double)blk_f / tf;
     CK(cudaMemcpy(&cycles, cyc, 8, cudaMemcpyDeviceToHost));
     double mhz = cycles / tf / 1e6;
-    double fp32_at_boost = fp32 * (p.clockRate / 1e3) / mhz;  // clockRate is the boost clock in kHz
+    int boost_khz;  // cudaDeviceProp::clockRate was removed in CUDA 13; the attribute works everywhere
+    CK(cudaDeviceGetAttribute(&boost_khz, cudaDevAttrClockRate, 0));
+    double boost_mhz = boost_khz / 1e3, fp32_at_boost = fp32 * boost_mhz / mhz;
 
     const int it_m = 1 << 14, warps = 8, blk_m = sms * 8;
     double tm = time_median([&] { wmma_peak<<<blk_m, warps * 32>>>(dummy, it_m); }, 10, 2);
@@ -86,7 +88,7 @@ int main(int argc, char **argv) {
     CK(cudaGetLastError());
 
     printf("fp32 FMA:        %8.2f TFLOP/s at a measured %.0f MHz (%.2f TFLOP/s at the %.0f MHz boost clock)\n",
-           fp32 / 1e12, mhz, fp32_at_boost / 1e12, p.clockRate / 1e3);
+           fp32 / 1e12, mhz, fp32_at_boost / 1e12, boost_mhz);
     printf("fp16 tensor core:%8.2f TFLOP/s (fp32 accumulate)\n", tc / 1e12);
     printf("DRAM copy:       %8.1f GB/s\n", bw / 1e9);
     printf("ridge points: fp32 %.1f FLOP/B, tensor %.1f FLOP/B\n", fp32 / bw, tc / bw);
@@ -96,7 +98,7 @@ int main(int argc, char **argv) {
     fprintf(f, "{\n  \"name\": \"%s (measured)\",\n  \"peak_flops\": %.4g,\n  \"peak_flops_fp32\": %.4g,\n", p.name, tc,
             fp32);
     fprintf(f, "  \"peak_flops_tensor_fp16\": %.4g,\n  \"dram_bw\": %.4g,\n", tc, bw);
-    fprintf(f, "  \"sm_clock_mhz_during_fp32_test\": %.0f,\n  \"boost_clock_mhz\": %.0f\n}\n", mhz, p.clockRate / 1e3);
+    fprintf(f, "  \"sm_clock_mhz_during_fp32_test\": %.0f,\n  \"boost_clock_mhz\": %.0f\n}\n", mhz, boost_mhz);
     fclose(f);
     printf("wrote %s\n", path);
     return 0;

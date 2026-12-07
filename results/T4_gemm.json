@@ -1,0 +1,203 @@
+{
+ "device": "T4",
+ "points": [
+  {
+   "label": "k0_naive",
+   "kernel": "k0_naive",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 19660800.0,
+   "seconds": 0.00871008,
+   "dtype": "fp32",
+   "rel_err": 1.13e-06,
+   "correct": true
+  },
+  {
+   "label": "k1_smem",
+   "kernel": "k1_smem",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 19660800.0,
+   "seconds": 0.00417133,
+   "dtype": "fp32",
+   "rel_err": 1.13e-06,
+   "correct": true
+  },
+  {
+   "label": "k2_regtile",
+   "kernel": "k2_regtile",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 19660800.0,
+   "seconds": 0.00109776,
+   "dtype": "fp32",
+   "rel_err": 1.13e-06,
+   "correct": true
+  },
+  {
+   "label": "cublas_sgemm",
+   "kernel": "cublas_sgemm",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 19660800.0,
+   "seconds": 0.000610304,
+   "dtype": "fp32",
+   "rel_err": 0.0,
+   "correct": true
+  },
+  {
+   "label": "k3_wmma_fp16",
+   "kernel": "k3_wmma_fp16",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 14549000.0,
+   "seconds": 0.00021488,
+   "dtype": "fp16",
+   "rel_err": 0.000267,
+   "correct": true
+  },
+  {
+   "label": "cublas_fp16_tc",
+   "kernel": "cublas_fp16_tc",
+   "shape": "qkv",
+   "flops": 3623880000.0,
+   "bytes": 14549000.0,
+   "seconds": 0.000121152,
+   "dtype": "fp16",
+   "rel_err": 0.000267,
+   "correct": true
+  },
+  {
+   "label": "k0_naive",
+   "kernel": "k0_naive",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.0115999,
+   "dtype": "fp32",
+   "rel_err": 1.19e-06,
+   "correct": true
+  },
+  {
+   "label": "k1_smem",
+   "kernel": "k1_smem",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.00577046,
+   "dtype": "fp32",
+   "rel_err": 1.19e-06,
+   "correct": true
+  },
+  {
+   "label": "k2_regtile",
+   "kernel": "k2_regtile",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.00134579,
+   "dtype": "fp32",
+   "rel_err": 1.19e-06,
+   "correct": true
+  },
+  {
+   "label": "cublas_sgemm",
+   "kernel": "cublas_sgemm",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.000793696,
+   "dtype": "fp32",
+   "rel_err": 0.0,
+   "correct": true
+  },
+  {
+   "label": "k3_wmma_fp16",
+   "kernel": "k3_wmma_fp16",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 18874400.0,
+   "seconds": 0.000310976,
+   "dtype": "fp16",
+   "rel_err": 0.000283,
+   "correct": true
+  },
+  {
+   "label": "cublas_fp16_tc",
+   "kernel": "cublas_fp16_tc",
+   "shape": "fc1",
+   "flops": 4831840000.0,
+   "bytes": 18874400.0,
+   "seconds": 0.000185024,
+   "dtype": "fp16",
+   "rel_err": 0.000283,
+   "correct": true
+  },
+  {
+   "label": "k0_naive",
+   "kernel": "k0_naive",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.0115896,
+   "dtype": "fp32",
+   "rel_err": 2.52e-06,
+   "correct": true
+  },
+  {
+   "label": "k1_smem",
+   "kernel": "k1_smem",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.00548454,
+   "dtype": "fp32",
+   "rel_err": 2.52e-06,
+   "correct": true
+  },
+  {
+   "label": "k2_regtile",
+   "kernel": "k2_regtile",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.00200304,
+   "dtype": "fp32",
+   "rel_err": 2.52e-06,
+   "correct": true
+  },
+  {
+   "label": "cublas_sgemm",
+   "kernel": "cublas_sgemm",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 25165800.0,
+   "seconds": 0.000724992,
+   "dtype": "fp32",
+   "rel_err": 0.0,
+   "correct": true
+  },
+  {
+   "label": "k3_wmma_fp16",
+   "kernel": "k3_wmma_fp16",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 14155800.0,
+   "seconds": 0.00029696,
+   "dtype": "fp16",
+   "rel_err": 0.000304,
+   "correct": true
+  },
+  {
+   "label": "cublas_fp16_tc",
+   "kernel": "cublas_fp16_tc",
+   "shape": "fc2",
+   "flops": 4831840000.0,
+   "bytes": 14155800.0,
+   "seconds": 0.00019808,
+   "dtype": "fp16",
+   "rel_err": 0.000304,
+   "correct": true
+  }
+ ]
+}
