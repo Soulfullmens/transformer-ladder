@@ -11,6 +11,7 @@
 #
 # GPU (Kaggle "GPU T4 x2" or Colab T4; needs nvcc, cuBLAS, NCCL):
 #   make gpu         T4 peaks, GEMM ladder, ring all-reduce vs NCCL, and their rooflines
+#   make gpu-layer   the whole layer in CUDA (3 versions) vs PyTorch eager/compile -> results/T4_layer*
 PY      ?= python3
 NVCC    ?= nvcc
 ARCH    ?= sm_75
@@ -58,7 +59,15 @@ gpu: | bin
 	 else bin/ring_cuda $(R)/L3_virtual.json 4; fi
 	for f in $(R)/L3_cuda.json $(R)/L3_virtual.json; do [ -f $$f ] && $(PY) L3_allreduce/plot.py $$f; done; true
 
+gpu-layer: golden | bin
+	$(PY) spec/layer.py --golden --T 128 > /dev/null
+	$(NVCC) -O3 -arch=$(ARCH) L2_gpu/layer.cu -o bin/layer_gpu
+	bin/layer_gpu data/golden_T128.bin
+	bin/layer_gpu data/golden_T1024.bin $(R)/T4_layer.json
+	$(PY) L2_gpu/bench_torch.py data/golden_T1024.bin $(R)/T4_layer_torch.json
+	$(PY) L2_gpu/plot.py
+
 bin:
 	mkdir -p bin
 
-.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu
+.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu gpu-layer

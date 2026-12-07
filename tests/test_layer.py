@@ -145,3 +145,17 @@ def test_data_parallel_matches_single_process(tmp_path):
         loss[(P, ov, z)] = res["loss"]
     for k, v in loss.items():
         np.testing.assert_allclose(v, loss[(1, 0, 0)], rtol=1e-5, err_msg=str(k))
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
+def test_gpu_reference_matches_golden(tmp_path):
+    """The CPU reference that L2_gpu/layer.cu checks every op against must itself match NumPy."""
+    golden = layer.write_golden(layer.LayerConfig(T=64), tmp_path / "g.bin")
+    src = tmp_path / "t.cpp"
+    src.write_text('#include "ref.h"\nint main(int, char **argv) {\n  Golden g = load_golden(argv[1]);\n'
+                   '  double e = rel_err(ref_forward(g).s[S_Y], g.y);\n  printf("%g\\n", e);\n'
+                   '  return e < 1e-5 ? 0 : 1;\n}\n')
+    exe = tmp_path / "t"
+    subprocess.run(["g++", "-O2", "-I", str(ROOT / "L2_gpu"), str(src), "-o", str(exe)], check=True)
+    r = subprocess.run([str(exe), str(golden)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
