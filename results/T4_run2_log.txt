@@ -1,0 +1,34 @@
+Second GPU run: Google Colab, Tesla T4 (one GPU), after the tensor-core benchmark fix. Key lines, unedited.
+
+Tensor-core fix confirmed: 62.37 TFLOP/s (was an impossible 109.30), under the T4's 65 TFLOP/s maximum.
+
+KNOWN BUG IN THIS RUN: "fp32 FMA: 4.18 TFLOP/s at a measured 209 MHz" is wrong twice. cuBLAS SGEMM reached
+6.04-6.49 TFLOP/s on the same GPU, which needs at least ~1200 MHz, so the clock64()-based clock is not trustworthy
+(the compiler may move clock reads across arithmetic they don't depend on), and the 16-chain one-wave FMA kernel was
+slower than the 8-chain version of run 1 (6.12). Replaced by a sweep over FMA shapes plus nvidia-smi clock sampling.
+
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+fp32 FMA:            4.18 TFLOP/s at a measured 209 MHz (31.86 TFLOP/s at the 1590 MHz boost clock)
+fp16 tensor core:   62.37 TFLOP/s (fp32 accumulate)
+DRAM copy:          232.0 GB/s
+
+qkv  k0_naive           8.892 ms      408 GFLOP/s  rel_err 1.1e-06 OK
+qkv  k1_smem            4.352 ms      833 GFLOP/s  rel_err 1.1e-06 OK
+qkv  k2_regtile         1.155 ms     3137 GFLOP/s  rel_err 1.1e-06 OK
+qkv  cublas_sgemm       0.600 ms     6040 GFLOP/s  rel_err 0.0e+00 OK
+qkv  k3_wmma_fp16       0.242 ms    14996 GFLOP/s  rel_err 2.7e-04 OK
+qkv  cublas_fp16_tc     0.123 ms    29507 GFLOP/s  rel_err 2.7e-04 OK
+fc1  k0_naive          11.941 ms      405 GFLOP/s  rel_err 1.2e-06 OK
+fc1  k1_smem            5.933 ms      814 GFLOP/s  rel_err 1.2e-06 OK
+fc1  k2_regtile         1.356 ms     3564 GFLOP/s  rel_err 1.2e-06 OK
+fc1  cublas_sgemm       0.775 ms     6237 GFLOP/s  rel_err 0.0e+00 OK
+fc1  k3_wmma_fp16       0.340 ms    14213 GFLOP/s  rel_err 2.8e-04 OK
+fc1  cublas_fp16_tc     0.184 ms    26260 GFLOP/s  rel_err 2.8e-04 OK
+fc2  k0_naive          11.965 ms      404 GFLOP/s  rel_err 2.5e-06 OK
+fc2  k1_smem            5.547 ms      871 GFLOP/s  rel_err 2.5e-06 OK
+fc2  k2_regtile         2.062 ms     2343 GFLOP/s  rel_err 2.5e-06 OK
+fc2  cublas_sgemm       0.745 ms     6487 GFLOP/s  rel_err 0.0e+00 OK
+fc2  k3_wmma_fp16       0.368 ms    13144 GFLOP/s  rel_err 3.0e-04 OK
+fc2  cublas_fp16_tc     0.206 ms    23446 GFLOP/s  rel_err 3.0e-04 OK
+
+4 ranks on GPU 0 (virtual); ring_p2p bus bandwidth 24.6 GB/s at 16 MB, ring_copy 17.6 GB/s; all sizes OK.

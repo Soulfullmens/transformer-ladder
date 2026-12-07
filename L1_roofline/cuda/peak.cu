@@ -8,23 +8,23 @@
 #include "common.cuh"
 using namespace nvcuda;
 
-// Each thread runs 16 independent FMA chains (FMA latency ~4 cycles), unrolled so loop overhead is negligible.
-// Thread 0 of block 0 records how many SM clock cycles the kernel took: launched as ONE wave (every block resident at
-// once), cycles / wall time is the clock the SMs actually ran at, which a 70 W T4 lowers when it gets hot.
-__global__ void fma_peak(float *out, long long *cycles, int iters) {
-    long long t0 = clock64();
-    float a[16];
-    for (int i = 0; i < 16; i++) a[i] = threadIdx.x * 1e-3f + i;
+// FP32 FMA throughput: each thread runs CH independent FMA chains (FMA latency ~4 cycles). Several shapes are tried
+// (chains x blocks) and the fastest is the roof: the first version of this test (8 chains) measured 6.1 TFLOP/s on a
+// T4, the next (16 chains, one wave) only 4.2, while cuBLAS SGEMM reached 6.2-6.7, so a single shape is not trusted.
+// The SM clock during the test comes from nvidia-smi (make gpu samples it into results/T4_clocks.csv), not from
+// clock64(): the compiler may move clock reads across arithmetic they do not depend on.
+template <int CH>
+__global__ void fma_peak(float *out, int iters) {
+    float a[CH];
+    for (int i = 0; i < CH; i++) a[i] = threadIdx.x * 1e-3f + i;
     const float m = 0.999999f, c = 1e-6f;
-#pragma unroll 4
     for (int it = 0; it < iters; it++) {
 #pragma unroll
-        for (int i = 0; i < 16; i++) a[i] = fmaf(a[i], m, c);
+        for (int i = 0; i < CH; i++) a[i] = fmaf(a[i], m, c);
     }
     float s = 0;
-    for (int i = 0; i < 16; i++) s += a[i];
+    for (int i = 0; i < CH; i++) s += a[i];
     if (s == 12345.678f) out[0] = s;  // never true; keeps the loop alive
-    if (blockIdx.x == 0 && threadIdx.x == 0) *cycles = clock64() - t0;
 }
 
 // Each warp runs 4 independent 16x16x16 MMA chains on register-resident fragments: no memory traffic at all.
@@ -61,18 +61,22 @@ int main(int argc, char **argv) {
     CK(cudaGetDeviceProperties(&p, 0));
     int sms = p.multiProcessorCount;
     float *dummy;
-    long long *cyc, cycles;
     CK(cudaMalloc(&dummy, 4));
-    CK(cudaMalloc(&cyc, 8));
 
-    const int it_f = 1 << 16, thr = 256, blk_f = sms * (p.maxThreadsPerMultiProcessor / thr);  // exactly one wave
-    double tf = time_median([&] { fma_peak<<<blk_f, thr>>>(dummy, cyc, it_f); }, 10, 2);
-    double fp32 = 2.0 * 16 * it_f * thr * (double)blk_f / tf;
-    CK(cudaMemcpy(&cycles, cyc, 8, cudaMemcpyDeviceToHost));
-    double mhz = cycles / tf / 1e6;
-    int boost_khz;  // cudaDeviceProp::clockRate was removed in CUDA 13; the attribute works everywhere
-    CK(cudaDeviceGetAttribute(&boost_khz, cudaDevAttrClockRate, 0));
-    double boost_mhz = boost_khz / 1e3, fp32_at_boost = fp32 * boost_mhz / mhz;
+    // Same total work for every shape: 2^16 x 8 x 256 x (8 x SMs) FMAs per launch (~20 ms on a T4).
+    const double total_fma = 65536.0 * 8 * 256 * sms * 8;
+    const int thr = 256, wave = sms * (p.maxThreadsPerMultiProcessor / thr);
+    double fp32 = 0;
+    printf("fp32 FMA shapes (chains, blocks):\n");
+    for (int ch : {8, 16})
+        for (int blk : {wave, 2 * wave, 8 * wave}) {
+            int iters = (int)(total_fma / ((double)ch * thr * blk));
+            double t = ch == 8 ? time_median([&] { fma_peak<8><<<blk, thr>>>(dummy, iters); }, 20, 3)
+                               : time_median([&] { fma_peak<16><<<blk, thr>>>(dummy, iters); }, 20, 3);
+            double f = 2.0 * ch * (double)iters * thr * blk / t;
+            printf("  %2d chains, %4d blocks: %6.2f TFLOP/s\n", ch, blk, f / 1e12);
+            fp32 = f > fp32 ? f : fp32;
+        }
 
     const int it_m = 1 << 14, warps = 8, blk_m = sms * 8;
     double tm = time_median([&] { wmma_peak<<<blk_m, warps * 32>>>(dummy, it_m); }, 10, 2);
@@ -87,8 +91,7 @@ int main(int argc, char **argv) {
     double bw = 2.0 * n * 4 / tb;
     CK(cudaGetLastError());
 
-    printf("fp32 FMA:        %8.2f TFLOP/s at a measured %.0f MHz (%.2f TFLOP/s at the %.0f MHz boost clock)\n",
-           fp32 / 1e12, mhz, fp32_at_boost / 1e12, boost_mhz);
+    printf("fp32 FMA:        %8.2f TFLOP/s (best shape)\n", fp32 / 1e12);
     printf("fp16 tensor core:%8.2f TFLOP/s (fp32 accumulate)\n", tc / 1e12);
     printf("DRAM copy:       %8.1f GB/s\n", bw / 1e9);
     printf("ridge points: fp32 %.1f FLOP/B, tensor %.1f FLOP/B\n", fp32 / bw, tc / bw);
@@ -97,8 +100,7 @@ int main(int argc, char **argv) {
     if (!f) { perror(path); return 1; }
     fprintf(f, "{\n  \"name\": \"%s (measured)\",\n  \"peak_flops\": %.4g,\n  \"peak_flops_fp32\": %.4g,\n", p.name, tc,
             fp32);
-    fprintf(f, "  \"peak_flops_tensor_fp16\": %.4g,\n  \"dram_bw\": %.4g,\n", tc, bw);
-    fprintf(f, "  \"sm_clock_mhz_during_fp32_test\": %.0f,\n  \"boost_clock_mhz\": %.0f\n}\n", mhz, boost_mhz);
+    fprintf(f, "  \"peak_flops_tensor_fp16\": %.4g,\n  \"dram_bw\": %.4g\n}\n", tc, bw);
     fclose(f);
     printf("wrote %s\n", path);
     return 0;

@@ -49,7 +49,9 @@ gpu: | bin
 	$(NVCC) -O3 -arch=$(ARCH) L1_roofline/cuda/peak.cu -o bin/peak
 	$(NVCC) -O3 -arch=$(ARCH) L1_roofline/cuda/gemm.cu -lcublas -o bin/gemm
 	$(NVCC) -O3 -arch=$(ARCH) L3_allreduce/ring_cuda.cu $$(sh tools/nccl_flags.sh) -o bin/ring_cuda
-	bin/peak $(R)/T4_peak.json
+	nvidia-smi --query-gpu=timestamp,utilization.gpu,clocks.sm,clocks.max.sm,power.draw,power.limit,temperature.gpu \
+	  --format=csv -lms 50 > $(R)/T4_clocks.csv & pid=$$!; bin/peak $(R)/T4_peak.json; s=$$?; kill $$pid; exit $$s
+	$(PY) L1_roofline/clocks.py $(R)/T4_clocks.csv
 	bin/gemm $(R)/T4_gemm.json
 	$(PY) L1_roofline/roofline.py --hw $(R)/T4_peak.json --points $(R)/T4_gemm.json
 	@if [ $$(nvidia-smi -L | wc -l) -ge 2 ]; then bin/ring_cuda $(R)/L3_cuda.json; \
