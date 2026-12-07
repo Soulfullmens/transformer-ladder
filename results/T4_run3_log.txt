@@ -1,0 +1,24 @@
+Third GPU run: Google Colab, Tesla T4 (one GPU). The run behind results/T4_peak.json, T4_clocks.json, T4_gemm.json,
+L3_virtual.json. Key lines, unedited.
+
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+fp32 FMA shapes (chains, blocks):
+   8 chains,  160 blocks:   6.77 TFLOP/s
+   8 chains,  320 blocks:   6.78 TFLOP/s
+   8 chains, 1280 blocks:   6.78 TFLOP/s
+  16 chains,  160 blocks:   6.96 TFLOP/s
+  16 chains,  320 blocks:   7.03 TFLOP/s
+  16 chains, 1280 blocks:   7.05 TFLOP/s
+fp32 FMA:            7.05 TFLOP/s (best shape)
+fp16 tensor core:   61.99 TFLOP/s (fp32 accumulate)
+DRAM copy:          231.8 GB/s
+ridge points: fp32 30.4 FLOP/B, tensor 267.4 FLOP/B
+while busy (31 samples): SM clock median 1380 MHz (min 1320, max allowed 1590), power median 68.8 W of 70 W, up to 57 C
+
+Cross-check: at 1380 MHz a T4 can issue 40 SMs x 64 FP32 lanes x 2 FLOP x 1.38 GHz = 7.07 TFLOP/s; measured 7.05.
+Open question: 62.0 TFLOP/s tensor-core would need ~1520 MHz at 65 TFLOP/s per 1590 MHz. The clock samples cover all
+three tests together, so the tensor-core test may have run at a higher clock than the median (it draws less power than
+the FMA test), but this run cannot show it. Sampling the clock per test would settle it.
+
+GEMM ladder: see results/T4_gemm.json. Ring all-reduce, 4 virtual ranks on one GPU: all sizes OK; ring_p2p 24.6 GB/s
+bus bandwidth at 16 MB, ring_copy 17.7 GB/s.

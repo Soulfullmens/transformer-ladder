@@ -5,127 +5,127 @@
   {
    "algorithm": "ring_copy",
    "bytes": 4096,
-   "seconds": 0.000140504,
-   "busbw": 43728300.0,
+   "seconds": 0.0001424,
+   "busbw": 43146067.41573034,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 4096,
-   "seconds": 9.6678e-05,
-   "busbw": 63551200.0,
+   "seconds": 0.0001001,
+   "busbw": 61378621.378621385,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 16384,
-   "seconds": 0.000139283,
-   "busbw": 176447000.0,
+   "seconds": 0.000143,
+   "busbw": 171860139.86013985,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 16384,
-   "seconds": 9.409e-05,
-   "busbw": 261197000.0,
+   "seconds": 9.92e-05,
+   "busbw": 247741935.48387095,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 65536,
-   "seconds": 0.000138525,
-   "busbw": 709648000.0,
+   "seconds": 0.000143,
+   "busbw": 687440559.4405594,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 65536,
-   "seconds": 9.714e-05,
-   "busbw": 1011980000.0,
+   "seconds": 9.65e-05,
+   "busbw": 1018694300.5181347,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 262144,
-   "seconds": 0.000137748,
-   "busbw": 2854600000.0,
+   "seconds": 0.0001367,
+   "busbw": 2876488661.3021216,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 262144,
-   "seconds": 9.6178e-05,
-   "busbw": 4088420000.0,
+   "seconds": 9.809999999999999e-05,
+   "busbw": 4008318042.813456,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 1048576,
-   "seconds": 0.000142748,
-   "busbw": 11018500000.0,
+   "seconds": 0.00013819999999999997,
+   "busbw": 11381070911.722145,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 1048576,
-   "seconds": 9.2447e-05,
-   "busbw": 17013700000.0,
+   "seconds": 0.0001367,
+   "busbw": 11505954645.208487,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 4194304,
-   "seconds": 0.000358021,
-   "busbw": 17572900000.0,
+   "seconds": 0.0003615,
+   "busbw": 17403751037.3444,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 4194304,
-   "seconds": 0.000264826,
-   "busbw": 23756900000.0,
+   "seconds": 0.0002591,
+   "busbw": 24281960632.960247,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 16777216,
-   "seconds": 0.00146129,
-   "busbw": 17221600000.0,
+   "seconds": 0.0014259000000000001,
+   "busbw": 17649080580.685883,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 16777216,
-   "seconds": 0.00103849,
-   "busbw": 24233000000.0,
+   "seconds": 0.0010233999999999998,
+   "busbw": 24590408442.44675,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 67108864,
-   "seconds": 0.00586697,
-   "busbw": 17157600000.0,
+   "seconds": 0.0057713,
+   "busbw": 17442048758.511948,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 67108864,
-   "seconds": 0.00421368,
-   "busbw": 23889600000.0,
+   "seconds": 0.004149699999999999,
+   "busbw": 24257969491.770493,
    "correct": true
   },
   {
    "algorithm": "ring_copy",
    "bytes": 268435456,
-   "seconds": 0.0239737,
-   "busbw": 16795600000.0,
+   "seconds": 0.0236564,
+   "busbw": 17020898530.630188,
    "correct": true
   },
   {
    "algorithm": "ring_p2p",
    "bytes": 268435456,
-   "seconds": 0.0174626,
-   "busbw": 23058000000.0,
+   "seconds": 0.0173769,
+   "busbw": 23171750082.005417,
    "correct": true
   }
  ]

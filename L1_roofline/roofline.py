@@ -216,8 +216,10 @@ def plot_points(hw: dict, pts: list[dict], out: Path, title: str) -> None:
     x = np.logspace(-1, 3.5, 200)
     if "peak_flops_fp32" in hw and hw["peak_flops_fp32"] < hw["peak_flops"]:
         ax.loglog(x, [min(hw["peak_flops_fp32"], i * hw["dram_bw"]) / 1e9 for i in x], color=INK2, lw=1.2, ls="--")
-        ax.annotate(f"FP32 {hw['peak_flops_fp32'] / 1e12:.1f} TFLOP/s", (x[-1], hw["peak_flops_fp32"] / 1e9),
-                    ha="right", va="bottom", color=INK2, fontsize=9, xytext=(0, 4), textcoords="offset points")
+        # Label at the FP32 ridge, left of the kernel points, so it never sits on their label column.
+        ridge32 = hw["peak_flops_fp32"] / hw["dram_bw"]
+        ax.annotate(f"FP32 {hw['peak_flops_fp32'] / 1e12:.1f} TFLOP/s", (ridge32, hw["peak_flops_fp32"] / 1e9),
+                    ha="right", va="bottom", color=INK2, fontsize=9, xytext=(-4, 4), textcoords="offset points")
     color = {"fp32": BLUE, "fp16": ORANGE}
     labels = []
     for p in pts:

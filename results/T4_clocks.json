@@ -1,0 +1,9 @@
+{
+ "busy_samples": 31,
+ "sm_clock_mhz_median": 1380.0,
+ "sm_clock_mhz_min": 1320.0,
+ "sm_clock_mhz_max_allowed": 1590.0,
+ "power_w_median": 68.81,
+ "power_limit_w": 70.0,
+ "temperature_c_max": 57.0
+}

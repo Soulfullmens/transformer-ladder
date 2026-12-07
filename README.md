@@ -34,25 +34,15 @@ matches the library `MPI_Allreduce`, and is 2.5–3.5× faster than a naive redu
 
 ![training](results/L3b_training.png)
 
-**GPU (T4, first run, [log](results/T4_run1_log.txt)):** every kernel is correct on real hardware. The GEMM ladder
-on the fc1 shape goes naive 0.42 → shared-memory tiles 0.84 → register tiles 3.6 TFLOP/s (59% of cuBLAS FP32), and
-hand-written tensor cores (WMMA, FP16) reach 15.5 TFLOP/s against cuBLAS's 26.1. The ring all-reduce is exact at every
-size (24 GB/s bus bandwidth on one GPU). That run also caught a bug in the peak benchmark (an impossible 109 TFLOP/s
-tensor-core "peak"), now fixed. Re-run, and 2-GPU NCCL comparison, pending.
+**GPU (Tesla T4 on Colab, [log](results/T4_run3_log.txt)):** every kernel is correct on real hardware. Measured
+roofs: FP32 7.05 TFLOP/s, FP16 tensor cores 62.0 TFLOP/s, DRAM 232 GB/s. The T4 sat at its 70 W power cap and ran at
+1380 MHz, not its 1590 MHz boost clock, and the FP32 roof matches that clock to 0.3% (40 SMs × 64 lanes × 2 × 1.38 GHz
+= 7.07). On the fc1 shape, the hand-written GEMM ladder goes naive 0.41 → shared-memory tiles 0.82 → register tiles
+3.6 TFLOP/s (51% of the FP32 roof; cuBLAS gets 90%), and hand-written tensor cores (WMMA) reach 14.4 TFLOP/s against
+cuBLAS's 27.1. Getting a trustworthy peak took three runs. Run 1 reported an impossible 109 TFLOP/s tensor "peak"
+(the compiler had deleted half the benchmark), and run 2 an impossible clock: both are kept as logs.
 
-## The ladder
-
-| # | Layer | What to learn | What gets built here | Status |
-|---|---|---|---|---|
-| 1 | [Computer architecture](L1_roofline/README.md) | pipelines, caches, memory hierarchy, roofline | measured CPU/GPU roofs; roofline tool; CUDA GEMM ladder on the layer's shapes | CPU done · GPU written, not run |
-| 2 | [Performance engineering](L2_perf/LOG.md) | profiling, vectorization, cache-aware code | the layer in C, 9 versions (FP32 vector → AMX matrix engine), every step measured and explained | **done: 4,691×** |
-| 3 | [Multi-GPU and interconnect](L3_allreduce/README.md) | all-reduce, NCCL, MPI, RDMA, NVLink | ring all-reduce over MPI and over CUDA, vs MPI and NCCL; [data-parallel training](L3b_data_parallel/README.md) with overlap and ZeRO-1 | MPI + CPU training done · GPU written, not run |
-| 4 | [Compilers for AI](L4_compilers/README.md) | how PyTorch becomes kernels | fused Triton kernels for the layer; one compiler pass | planned |
-| 5 | [Chip design](L5_chip/README.md) | Verilog, systolic arrays | a tiny int8 systolic matmul array → Tiny Tapeout | gated on 1–3 |
-| 6 | [Stay current](L6_reading/README.md) | where the industry is going | a weekly deep-dive log | log started |
-
-Order: **1 → 2 → 3 is the core path.** 4 makes you valuable to AI companies, and 5 makes you rare. Don't start 5
-until 1–3 are done.
+![T4 roofline](results/T4_gemm.png)
 
 ## The proof project: what "done" means
 

@@ -1,0 +1,7 @@
+{
+  "name": "Tesla T4 (measured)",
+  "peak_flops": 61990000000000.0,
+  "peak_flops_fp32": 7046000000000.0,
+  "peak_flops_tensor_fp16": 61990000000000.0,
+  "dram_bw": 231800000000.0
+}
