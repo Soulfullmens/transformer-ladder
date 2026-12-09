@@ -1,0 +1,35 @@
+{
+ "device": "cuda",
+ "torch": "2.14.1+cu130",
+ "T": 1024,
+ "versions": [
+  {
+   "version": "torch_eager_fp32",
+   "precision": "fp32",
+   "seconds": 0.005209,
+   "max_abs_err": 1.3e-06,
+   "correct": true
+  },
+  {
+   "version": "torch_compile_fp32",
+   "precision": "fp32",
+   "seconds": 0.004483,
+   "max_abs_err": 1.4e-06,
+   "correct": true
+  },
+  {
+   "version": "torch_eager_fp16",
+   "precision": "fp16",
+   "seconds": 0.000968,
+   "max_abs_err": 0.0064,
+   "correct": true
+  },
+  {
+   "version": "torch_compile_fp16",
+   "precision": "fp16",
+   "seconds": 0.0008020000000000001,
+   "max_abs_err": 0.0065,
+   "correct": true
+  }
+ ]
+}

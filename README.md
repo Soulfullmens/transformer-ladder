@@ -44,6 +44,13 @@ cuBLAS's 27.1. Getting a trustworthy peak took three runs. Run 1 reported an imp
 
 ![T4 roofline](results/T4_gemm.png)
 
+**The whole layer on the T4 ([L2_gpu](L2_gpu/README.md)):** three CUDA versions, all correct op by op. Simple FP32
+31.9 ms → fused FP32 with FlashAttention 6.03 ms → FP16 tensor cores 2.14 ms (14.9×), vs PyTorch 0.80 ms
+(`torch.compile`, FP16). The profile points at our tensor-core attention (44% of the time, 1.75 TFLOP/s) as the next
+thing to fix.
+
+![T4 layer](results/T4_layer.png)
+
 ## The proof project: what "done" means
 
 A single repo where this one layer is optimized at every level, with rooflines that show how close each version
@@ -51,7 +58,7 @@ gets to the hardware's limit:
 
 - [x] **CPU:** the layer in C from 0.33 → 1,562 GFLOP/s, every step logged, per-op roofline against both the vector
       and the matrix-engine roof
-- [ ] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
+- [x] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
       op on the roofline, and the whole layer compared against PyTorch eager and `torch.compile`
 - [ ] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output
 - [x] **Multiple processes (CPU):** backward pass, data-parallel training with our ring all-reduce, bucketed
