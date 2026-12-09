@@ -12,6 +12,8 @@
 //   g2_fp16_tc      FP16 tensor cores (WMMA, FP32 accumulate) for every matmul AND inside FlashAttention (S = Q K^T and
 //                   O += P V on tensor cores, the online softmax in FP32). Activations between ops are FP16, except
 //                   the residual stream h and the output, which stay FP32. Weights are converted to FP16 once, untimed.
+//   g3_fp16_flash2  g2 with attention reworked after the first T4 run (see flash_wmma2): occupancy, O in fragments,
+//                   heavy tiles first.
 //
 // Shapes are those of spec/layer.py: d = 768, H = 12 (head dim 64), F = 3072; T must be a multiple of 128.
 #include <cuda_fp16.h>
@@ -357,6 +359,116 @@ __global__ void __launch_bounds__(128) flash_wmma(const half *qkv, half *out, in
     for (int c = 0; c < 32; c++) out[(size_t)i * d + h * DH + c0 + c] = __float2half(o[c] * inv);
 }
 
+// g3: FlashAttention on tensor cores, reworked after the first T4 run showed g2's attention at 1.75 TFLOP/s (44% of the
+// layer). Three changes:
+//  1. Occupancy. Key tiles of 32 instead of 64 halve the shared memory (~20 KB per block instead of 40), and the output
+//     no longer needs a register copy, so 3 blocks (12 warps) fit on an SM instead of 1 block (4 warps).
+//  2. The output O stays in tensor-core accumulator fragments across key tiles: P V accumulates straight into them,
+//     with no trip through shared memory. The online softmax must rescale O row by row, but which row each fragment
+//     element belongs to is not specified by CUDA, so the kernel finds out at start-up: it loads a 16 x 16 matrix whose
+//     entries are their own row numbers into a fragment and reads the elements back.
+//  3. Work order. Causal query tiles near the end visit up to 32 key tiles, the first ones 2; the heaviest tiles are
+//     launched first, and a warp skips key tiles that are fully masked for its 16 rows.
+__global__ void __launch_bounds__(128, 3) flash_wmma2(const half *qkv, half *out, int T, int d) {
+    constexpr int DH = 64, KT = 32;
+    __shared__ __align__(32) half Ks[KT * DH], Vs[KT * DH];
+    __shared__ __align__(32) float Ss[4][16 * KT];
+    __shared__ __align__(32) half Ps[4][16 * KT];
+    __shared__ float Al[4][16], Lr[4][16];
+    int h = blockIdx.x, qt = gridDim.y - 1 - blockIdx.y;  // heaviest query tiles first
+    int tid = threadIdx.x, w = tid / 32, lane = tid % 32, ld = 3 * d;
+    int q0 = qt * 64 + w * 16, r = lane / 2, c0 = (lane % 2) * 16, i = q0 + r;
+    const float scale = 0.125f;
+    float *S = Ss[w];
+    half *P = Ps[w];
+
+    // Which row of a 16 x 16 accumulator tile does each of this lane's fragment elements hold?
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> oacc[4], rowmap;
+    constexpr int NE = sizeof(rowmap.x) / sizeof(rowmap.x[0]);
+    for (int e = lane; e < 256; e += 32) S[e] = (float)(e / 16);
+    __syncwarp();
+    wmma::load_matrix_sync(rowmap, S, 16, wmma::mem_row_major);
+    int rowof[NE];
+#pragma unroll
+    for (int e = 0; e < NE; e++) rowof[e] = (int)rowmap.x[e];
+    __syncwarp();
+
+    wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> qa[4];
+    for (int k = 0; k < 4; k++) wmma::load_matrix_sync(qa[k], qkv + (size_t)q0 * ld + h * DH + k * 16, ld);
+    for (int n = 0; n < 4; n++) wmma::fill_fragment(oacc[n], 0.0f);
+    float m = -INFINITY, l = 0;
+
+    int nkt = (qt + 1) * 64 / KT;
+    for (int kt = 0; kt < nkt; kt++) {
+        __syncthreads();
+#pragma unroll
+        for (int u = 0; u < 2; u++) {  // 32 rows x 8 int4 per tensor; 128 threads x 2
+            int idx = tid + u * 128, row = idx / 8, c8 = idx % 8 * 8;
+            size_t src = (size_t)(kt * KT + row) * ld + h * DH + c8;
+            *(int4 *)&Ks[row * DH + c8] = *(const int4 *)&qkv[src + d];
+            *(int4 *)&Vs[row * DH + c8] = *(const int4 *)&qkv[src + 2 * d];
+        }
+        __syncthreads();
+        if (kt * KT > q0 + 15) continue;  // every key of this tile is in the future of all 16 rows of this warp
+        for (int n = 0; n < KT / 16; n++) {  // S = Q K^T (16 x 32)
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
+            wmma::fill_fragment(acc, 0.0f);
+            for (int k = 0; k < 4; k++) {
+                wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> kb;
+                wmma::load_matrix_sync(kb, &Ks[(n * 16) * DH + k * 16], DH);
+                wmma::mma_sync(acc, qa[k], kb, acc);
+            }
+            wmma::store_matrix_sync(&S[n * 16], acc, KT, wmma::mem_row_major);
+        }
+        __syncwarp();
+        float s[16], mx = -INFINITY;  // row r, columns c0..c0+15; two lanes per row
+#pragma unroll
+        for (int c = 0; c < 16; c++) {
+            int j = kt * KT + c0 + c;
+            s[c] = j <= i ? S[r * KT + c0 + c] * scale : -INFINITY;
+            mx = fmaxf(mx, s[c]);
+        }
+        mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 1));
+        float mnew = fmaxf(m, mx);  // finite: key 0 is in tile 0 and visible to every row
+        float alpha = __expf(m - mnew), psum = 0;
+#pragma unroll
+        for (int c = 0; c < 16; c++) {
+            float p = __expf(s[c] - mnew);
+            psum += p;
+            P[r * KT + c0 + c] = __float2half(p);
+        }
+        psum += __shfl_xor_sync(0xffffffffu, psum, 1);
+        l = l * alpha + psum;
+        m = mnew;
+        if (lane % 2 == 0) Al[w][r] = alpha;
+        __syncwarp();
+#pragma unroll
+        for (int n = 0; n < 4; n++)
+#pragma unroll
+            for (int e = 0; e < NE; e++) oacc[n].x[e] *= Al[w][rowof[e]];
+        for (int n = 0; n < 4; n++)  // O += P V (16 x 64), accumulated in the fragments
+            for (int k = 0; k < KT / 16; k++) {
+                wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> pa;
+                wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> vb;
+                wmma::load_matrix_sync(pa, &P[k * 16], KT);
+                wmma::load_matrix_sync(vb, &Vs[(k * 16) * DH + n * 16], DH);
+                wmma::mma_sync(oacc[n], pa, vb, oacc[n]);
+            }
+        __syncwarp();
+    }
+    if (lane % 2 == 0) Lr[w][r] = l;
+    __syncwarp();
+    for (int n = 0; n < 4; n++) {  // O / l, through shared memory once, as FP16
+        wmma::store_matrix_sync(S, oacc[n], 16, wmma::mem_row_major);
+        __syncwarp();
+        for (int e = lane; e < 256; e += 32) {
+            int rr = e / 16, cc = e % 16;
+            out[(size_t)(q0 + rr) * d + h * DH + n * 16 + cc] = __float2half(S[e] / Lr[w][rr]);
+        }
+        __syncwarp();
+    }
+}
+
 __global__ void to_half(const float *x, half *y, size_t n) {
     size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
     if (i < n) y[i] = __float2half(x[i]);
@@ -477,6 +589,34 @@ static std::vector<Version> versions() {
                      bool hf[NSTAGE] = {true, true, true, false, true, true, false};
                      return {p[s], hf[s]};
                  }});
+    v.push_back({"g3_fp16_flash2", "fp16", "g2 + attention at 3 blocks/SM, O kept in tensor-core fragments, heavy tiles first", 5e-2,
+                 [](Dev &D, int op) {
+                     int T = D.T, d = D.d, F = D.F, H = D.H;
+                     switch (op) {
+                     case OP_LN1: layernorm<<<T / 8, 256>>>(D.x, D.w[W_LN1_G], D.w[W_LN1_B], D.a1h, T, d); break;
+                     case OP_QKV:
+                         gemm_wmma<<<dim3(3 * d / WN, T / WM), 128>>>(D.a1h, D.wh[W_QKV], D.qkvh, T, 3 * d, d,
+                                                                      D.w[W_BQKV], ACT_NONE, (const float *)nullptr);
+                         break;
+                     case OP_ATTN: flash_wmma2<<<dim3(H, T / 64), 128>>>(D.qkvh, D.atth, T, d); break;
+                     case OP_ATTN_OUT:
+                         gemm_wmma<<<dim3(d / WN, T / WM), 128>>>(D.atth, D.wh[W_O], D.h, T, d, d, D.w[W_BO], ACT_NONE, D.x);
+                         break;
+                     case OP_LN2: layernorm<<<T / 8, 256>>>(D.h, D.w[W_LN2_G], D.w[W_LN2_B], D.a2h, T, d); break;
+                     case OP_FC1:
+                         gemm_wmma<<<dim3(F / WN, T / WM), 128>>>(D.a2h, D.wh[W_1], D.mh, T, F, d, D.w[W_B1], ACT_GELU,
+                                                                  (const float *)nullptr);
+                         break;
+                     case OP_FC2:
+                         gemm_wmma<<<dim3(d / WN, T / WM), 128>>>(D.mh, D.wh[W_2], D.y, T, d, F, D.w[W_B2], ACT_NONE, D.h);
+                         break;
+                     }
+                 },
+                 [](Dev &D, int s) -> std::pair<const void *, bool> {
+                     const void *p[NSTAGE] = {D.a1h, D.qkvh, D.atth, D.h, D.a2h, D.mh, D.y};
+                     bool hf[NSTAGE] = {true, true, true, false, true, true, false};
+                     return {p[s], hf[s]};
+                 }});
     return v;
 }
 
@@ -523,6 +663,14 @@ int main(int argc, char **argv) {
     D.S = dalloc<float>((size_t)H * T * T);
     D.a1h = dalloc<half>(Td), D.qkvh = dalloc<half>(3 * Td), D.atth = dalloc<half>(Td), D.a2h = dalloc<half>(Td);
     D.mh = dalloc<half>((size_t)T * F);
+    // Ask for the largest shared-memory carveout so 3 blocks of flash_wmma2 (~21 KB each) fit on an SM.
+    CK(cudaFuncSetAttribute(flash_wmma2, cudaFuncAttributePreferredSharedMemoryCarveout,
+                            (int)cudaSharedmemCarveoutMaxShared));
+    int per_sm = 0;
+    CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, flash_wmma, 128, 0));
+    printf("attention blocks per SM: g2 flash_wmma %d", per_sm);
+    CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, flash_wmma2, 128, 0));
+    printf(", g3 flash_wmma2 %d\n", per_sm);
     CK(cudaDeviceSynchronize());
 
     // Per-op check against the CPU reference, only on small inputs (the reference is scalar CPU code).

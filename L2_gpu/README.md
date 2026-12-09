@@ -13,6 +13,7 @@ make gpu-layer     # on Colab/Kaggle with a T4: build, check, time, compare with
 | `g0_fp32_simple` | 32×32 shared-memory tiles, then separate bias / GELU / residual passes | scores for all heads written to DRAM (48 MB at T = 1024), softmax in place, read back for P·V | FP32 |
 | `g1_fp32_fused` | register tiles (8×8 per thread) with bias, GELU and residual fused into the epilogue | FlashAttention in FP32: one thread per query row, scores never leave registers | FP32 |
 | `g2_fp16_tc` | FP16 tensor cores (WMMA), fused epilogue, FP32 accumulate | FlashAttention on tensor cores: S = QKᵀ and O += PV on tensor cores, online softmax in FP32 | FP16, with the residual stream in FP32 |
+| `g3_fp16_flash2` | as g2 | g2's attention reworked for the three causes below: ~21 KB smem so 3 blocks fit per SM, O kept in tensor-core fragments across key tiles, heaviest query tiles launched first and fully masked key tiles skipped per warp | as g2 |
 | `torch_*` | cuBLAS | `scaled_dot_product_attention` (memory-efficient kernel on sm_75) | eager, and `torch.compile` |
 
 **How it is checked.** `make gpu-layer` first runs every version on a small input (T = 128) and compares *each op's
@@ -46,3 +47,9 @@ causes, to measure next:
 
 The LayerNorms sit on the bandwidth roof's slope, as expected for 1 FLOP/byte ops. The FP32 matmuls (2.4–3.5 TFLOP/s)
 are the register-tiled kernel of the GEMM ladder; cuBLAS reaches about 6.4.
+
+**g3: the fix, waiting for its GPU run.** `flash_wmma2` attacks all three: key tiles of 32 halve the shared memory
+(21 KB, 158 registers, no spills), so three blocks fit per SM; P·V accumulates straight into the output fragments
+(the online-softmax rescale needs each fragment element's row, which CUDA leaves unspecified, so the kernel discovers
+the mapping at start-up by loading a matrix of row numbers); and the heaviest causal tiles go first. The run prints
+the blocks per SM the hardware actually allows for g2 and g3, then checks g3 op by op like the others.
