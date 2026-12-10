@@ -6,30 +6,39 @@
   {
    "version": "torch_eager_fp32",
    "precision": "fp32",
-   "seconds": 0.005209,
+   "seconds": 0.00473,
    "max_abs_err": 1.3e-06,
-   "correct": true
+   "correct": true,
+   "seconds_run1": 0.005209,
+   "seconds_run2": 0.00473
   },
   {
    "version": "torch_compile_fp32",
    "precision": "fp32",
    "seconds": 0.004483,
    "max_abs_err": 1.4e-06,
-   "correct": true
+   "correct": true,
+   "seconds_run1": 0.004483,
+   "seconds_run2": 0.006381
   },
   {
    "version": "torch_eager_fp16",
    "precision": "fp16",
    "seconds": 0.000968,
    "max_abs_err": 0.0064,
-   "correct": true
+   "correct": true,
+   "seconds_run1": 0.000968,
+   "seconds_run2": 0.000997
   },
   {
    "version": "torch_compile_fp16",
    "precision": "fp16",
    "seconds": 0.0008020000000000001,
    "max_abs_err": 0.0065,
-   "correct": true
+   "correct": true,
+   "seconds_run1": 0.0008020000000000001,
+   "seconds_run2": 0.001643
   }
- ]
+ ],
+ "note": "two Colab sessions; 'seconds' is the faster of the two runs (torch.compile varied 2x between sessions)"
 }

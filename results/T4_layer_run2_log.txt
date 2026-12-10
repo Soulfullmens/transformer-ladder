@@ -1,0 +1,39 @@
+# Colab Tesla T4, 2026-12-10, `make gpu-layer` at commit d252e0a (adds g3_fp16_flash2). Pasted output, unedited
+# except that the golden-file op table and git clone lines are left out.
+bin/layer_gpu data/golden_T128.bin
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+attention blocks per SM: g2 flash_wmma 1, g3 flash_wmma2 3
+T=128 d=768 H=12 F=3072, 1.84 GFLOP per forward
+g0_fp32_simple, every op vs the CPU reference (max |gpu - ref| / max |ref|):
+    ln1 9.5e-08  qkv 1.4e-06  attention 9.1e-07  attn_out+res 2.6e-07  ln2 2.0e-07  fc1+gelu 1.3e-06  fc2+res 8.2e-07
+g0_fp32_simple      3.870 ms      476 GFLOP/s  max_err 3.7e-06 OK
+g1_fp32_fused, every op vs the CPU reference:
+    ln1 9.5e-08  qkv 1.4e-06  attention 8.5e-07  attn_out+res 2.6e-07  ln2 2.0e-07  fc1+gelu 1.4e-06  fc2+res 8.7e-07
+g1_fp32_fused       2.451 ms      752 GFLOP/s  max_err 3.9e-06 OK
+g2_fp16_tc, every op vs the CPU reference:
+    ln1 3.9e-04  qkv 4.9e-04  attention 3.5e-04  attn_out+res 9.5e-05  ln2 3.9e-04  fc1+gelu 4.7e-04  fc2+res 1.6e-04
+g2_fp16_tc          0.410 ms     4502 GFLOP/s  max_err 7.3e-04 OK   (attention 0.064 ms)
+g3_fp16_flash2, every op vs the CPU reference:
+    ln1 3.9e-04  qkv 4.9e-04  attention 3.5e-04  attn_out+res 9.5e-05  ln2 3.9e-04  fc1+gelu 4.7e-04  fc2+res 1.6e-04
+g3_fp16_flash2      0.379 ms     4861 GFLOP/s  max_err 7.3e-04 OK   (attention 0.033 ms)
+
+bin/layer_gpu data/golden_T1024.bin results/T4_layer.json
+attention blocks per SM: g2 flash_wmma 1, g3 flash_wmma2 3
+T=1024 d=768 H=12 F=3072, 16.19 GFLOP per forward
+g0_fp32_simple     31.476 ms      514 GFLOP/s  max_err 3.7e-06 OK
+    ln1 0.052  qkv 3.744  attention 16.250  attn_out+res 1.272  ln2 0.033  fc1+gelu 5.002  fc2+res 5.048
+g1_fp32_fused       5.911 ms     2739 GFLOP/s  max_err 3.9e-06 OK
+    ln1 0.040  qkv 1.086  attention 1.000  attn_out+res 0.490  ln2 0.035  fc1+gelu 1.351  fc2+res 1.900
+g2_fp16_tc          2.105 ms     7689 GFLOP/s  max_err 7.6e-04 OK
+    ln1 0.037  qkv 0.249  attention 0.922  attn_out+res 0.134  ln2 0.027  fc1+gelu 0.373  fc2+res 0.364
+g3_fp16_flash2      1.778 ms     9107 GFLOP/s  max_err 7.5e-04 OK
+    ln1 0.032  qkv 0.262  attention 0.547  attn_out+res 0.137  ln2 0.027  fc1+gelu 0.391  fc2+res 0.379
+
+python3 L2_gpu/bench_torch.py data/golden_T1024.bin results/T4_layer_torch.json
+torch 2.14.1+cu130 on Tesla T4, T=1024
+torch_eager_fp32          4.730 ms  max_err 1.3e-06 OK
+torch_compile_fp32        6.381 ms  max_err 1.4e-06 OK
+torch_eager_fp16          0.997 ms  max_err 6.4e-03 OK
+torch_compile_fp16        1.643 ms  max_err 6.5e-03 OK
+# torch.compile came out slower than eager this time (run 1: 4.483 / 0.802 ms). The same compiled graph
+# varies a lot between Colab sessions; T4_layer_torch.json keeps both runs and uses the faster of each.

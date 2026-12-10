@@ -21,16 +21,21 @@ output* against a CPU reference (`ref.h`, itself tested against NumPy in `tests/
 directly. Then the full T = 1024 run checks the final output against the golden file with the same limits as the CPU
 versions (max abs error < 1e-3 for FP32, < 5e-2 for FP16) and times every op with CUDA events (median of 30).
 
-## Results (Colab Tesla T4, T = 1024, first run; every op correct at T = 128 and the output correct at T = 1024)
+## Results (Colab Tesla T4, T = 1024; every op correct at T = 128 and the output correct at T = 1024)
 
 ![layer](../results/T4_layer.png)
 
+Ours are from run 2 (`results/T4_layer_run2_log.txt`), all four versions in one session; run 1 agreed within 2%.
+PyTorch is the faster of two sessions, because `torch.compile` varied up to 2× between them (FP16: 0.80 ms, then
+1.64 ms).
+
 | Version | Time | vs g0 | Notes |
 |---|---|---|---|
-| g0_fp32_simple | 31.9 ms | 1× | attention alone is 16.6 ms: writing and re-reading 48 MB of scores |
-| g1_fp32_fused | 6.03 ms | 5.3× | FlashAttention: attention 16.6 → 1.0 ms. 16% slower than PyTorch FP32 eager (5.21 ms) |
-| g2_fp16_tc | 2.14 ms | 14.9× | matmuls at 9–14 TFLOP/s on tensor cores. 2.7× slower than `torch.compile` FP16 (0.80 ms) |
-| torch eager / compile FP32 | 5.21 / 4.48 ms | | cuBLAS SGEMM |
+| g0_fp32_simple | 31.5 ms | 1× | attention alone is 16.3 ms: writing and re-reading 48 MB of scores |
+| g1_fp32_fused | 5.91 ms | 5.3× | FlashAttention: attention 16.3 → 1.0 ms. Within 1.3× of PyTorch FP32 (4.48–4.73 ms) |
+| g2_fp16_tc | 2.11 ms | 15× | matmuls at 9–14 TFLOP/s on tensor cores; attention 0.92 ms (44%) |
+| **g3_fp16_flash2** | **1.78 ms** | **17.7×** | attention 0.92 → **0.55 ms** (1.7×). 2.2× slower than `torch.compile` FP16 at its best, 1.8× slower than eager FP16 in the same session |
+| torch eager / compile FP32 | 4.73 / 4.48 ms | | cuBLAS SGEMM |
 | torch eager / compile FP16 | 0.97 / 0.80 ms | | cuBLAS tensor cores + memory-efficient attention |
 | CPU best (L2 v8, 4 cores, AMX) | 10.4 ms | | |
 
@@ -48,8 +53,19 @@ causes, to measure next:
 The LayerNorms sit on the bandwidth roof's slope, as expected for 1 FLOP/byte ops. The FP32 matmuls (2.4–3.5 TFLOP/s)
 are the register-tiled kernel of the GEMM ladder; cuBLAS reaches about 6.4.
 
-**g3: the fix, waiting for its GPU run.** `flash_wmma2` attacks all three: key tiles of 32 halve the shared memory
-(21 KB, 158 registers, no spills), so three blocks fit per SM; P·V accumulates straight into the output fragments
-(the online-softmax rescale needs each fragment element's row, which CUDA leaves unspecified, so the kernel discovers
-the mapping at start-up by loading a matrix of row numbers); and the heaviest causal tiles go first. The run prints
-the blocks per SM the hardware actually allows for g2 and g3, then checks g3 op by op like the others.
+**g3: what the fix did.** `flash_wmma2` attacks all three: key tiles of 32 halve the shared memory (21 KB, 158
+registers, no spills); P·V accumulates straight into the output fragments (the online-softmax rescale needs each
+fragment element's row, which CUDA leaves unspecified, so the kernel discovers the mapping at start-up by loading a
+matrix of row numbers); and the heaviest causal tiles go first, with fully masked key tiles skipped per warp.
+
+- The hardware confirmed the occupancy change: **1 → 3 attention blocks per SM**.
+- Attention went from **0.92 to 0.55 ms** (1.75 → 3.0 TFLOP/s), and the layer from 2.11 to 1.78 ms. Every op still
+  matches the CPU reference to the same error as g2.
+- That is less than the 1.3–1.5 ms I estimated beforehand. Attention is still the largest single op (31%), at 5% of
+  the tensor-core roof: the softmax between the two matmuls runs on ordinary FP32 units with two lanes per row, and
+  each warp syncs through shared memory twice per 32 keys.
+
+**Where the remaining 2.2× gap to PyTorch is.** The four matmuls now take 1.17 ms at 9–14 TFLOP/s; cuBLAS ran the
+same shapes at 26–28 TFLOP/s in the GEMM ladder (`results/T4_gemm.json`), so they could be about 0.6 ms. The WMMA
+kernel loads tiles with plain loads and one buffer, so loads and math do not overlap. Next on this rung: double
+buffering in the matmul, then a softmax done in the fragments.

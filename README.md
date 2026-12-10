@@ -44,10 +44,11 @@ cuBLAS's 27.1. Getting a trustworthy peak took three runs. Run 1 reported an imp
 
 ![T4 roofline](results/T4_gemm.png)
 
-**The whole layer on the T4 ([L2_gpu](L2_gpu/README.md)):** three CUDA versions, all correct op by op. Simple FP32
-31.9 ms → fused FP32 with FlashAttention 6.03 ms → FP16 tensor cores 2.14 ms (14.9×), vs PyTorch 0.80 ms
-(`torch.compile`, FP16). The profile points at our tensor-core attention (44% of the time, 1.75 TFLOP/s) as the next
-thing to fix.
+**The whole layer on the T4 ([L2_gpu](L2_gpu/README.md)):** four CUDA versions, all correct op by op. Simple FP32
+31.5 ms → fused FP32 with FlashAttention 5.91 ms → FP16 tensor cores 2.11 ms → reworked tensor-core attention
+**1.78 ms (17.7×)**, vs PyTorch 0.80 ms (`torch.compile`, FP16). The attention rework (3 blocks per SM instead of 1,
+output kept in tensor-core registers, heavy tiles first) took attention from 0.92 to 0.55 ms; the matmuls, at half of
+cuBLAS speed, are now the bigger gap.
 
 ![T4 layer](results/T4_layer.png)
 
@@ -72,7 +73,7 @@ gets to the hardware's limit:
   spec/layer.py           the layer: reference forward, FLOP/byte inventory per op, golden file writer
   L1_roofline/            cpu_peak.c, roofline.py, cuda/{peak,gemm}.cu
   L2_perf/                v0_naive.c … v8_amx_attention.c, bench.c, median.py, LOG.md
-  L2_gpu/                 the whole layer in CUDA (g0 simple, g1 fused FP32, g2 tensor cores) vs PyTorch
+  L2_gpu/                 the whole layer in CUDA (g0 simple, g1 fused FP32, g2/g3 tensor cores) vs PyTorch
   L3_allreduce/           ring.h (the ring), ring_mpi.c, ring_cuda.cu, plot.py
   L3b_data_parallel/      layer_train.h (forward+backward in C), gradcheck.c, dp_train.c, run.py, plot.py
   L4_compilers/ L5_chip/ L6_reading/   plans
