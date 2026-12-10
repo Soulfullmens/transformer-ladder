@@ -14,6 +14,7 @@ make gpu-layer     # on Colab/Kaggle with a T4: build, check, time, compare with
 | `g1_fp32_fused` | register tiles (8×8 per thread) with bias, GELU and residual fused into the epilogue | FlashAttention in FP32: one thread per query row, scores never leave registers | FP32 |
 | `g2_fp16_tc` | FP16 tensor cores (WMMA), fused epilogue, FP32 accumulate | FlashAttention on tensor cores: S = QKᵀ and O += PV on tensor cores, online softmax in FP32 | FP16, with the residual stream in FP32 |
 | `g3_fp16_flash2` | as g2 | g2's attention reworked for the three causes below: ~21 KB smem so 3 blocks fit per SM, O kept in tensor-core fragments across key tiles, heaviest query tiles launched first and fully masked key tiles skipped per warp | as g2 |
+| `g4_fp16_gemm2` | double-buffered WMMA matmul (next k-tile prefetched into registers during the math), 128 × 64 block tiles, 64 × 32 per warp | as g3 | as g3 |
 | `torch_*` | cuBLAS | `scaled_dot_product_attention` (memory-efficient kernel on sm_75) | eager, and `torch.compile` |
 
 **How it is checked.** `make gpu-layer` first runs every version on a small input (T = 128) and compares *each op's
@@ -69,3 +70,9 @@ matrix of row numbers); and the heaviest causal tiles go first, with fully maske
 same shapes at 26–28 TFLOP/s in the GEMM ladder (`results/T4_gemm.json`), so they could be about 0.6 ms. The WMMA
 kernel loads tiles with plain loads and one buffer, so loads and math do not overlap. Next on this rung: double
 buffering in the matmul, then a softmax done in the fragments.
+
+**g4: the matmul, waiting for its GPU run.** `gemm_wmma_db` overlaps loading the next k-tile with the tensor-core work
+on the current one (through registers: sm_75 has no `cp.async`), needs one barrier per k-step instead of two, and gives
+each warp a 64 × 32 tile, so it does 8 MMAs per 6 fragment loads instead of 4 per 4. Compile check: 183 registers, no
+spills, no stack, 29.7 KB shared memory, so 2 blocks per SM. A first version kept the prefetched tile in an `int4`
+array that the compiler moved to a 96-byte stack frame, which would have defeated the point; `__ldg` loads fixed it.

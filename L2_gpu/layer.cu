@@ -14,6 +14,8 @@
 //                   the residual stream h and the output, which stay FP32. Weights are converted to FP16 once, untimed.
 //   g3_fp16_flash2  g2 with attention reworked after the first T4 run (see flash_wmma2): occupancy, O in fragments,
 //                   heavy tiles first.
+//   g4_fp16_gemm2   g3 with the matmuls reworked after the second run (see gemm_wmma_db): double buffering, 64 x 32
+//                   warp tiles.
 //
 // Shapes are those of spec/layer.py: d = 768, H = 12 (head dim 64), F = 3072; T must be a multiple of 128.
 #include <cuda_fp16.h>
@@ -268,6 +270,102 @@ __global__ void __launch_bounds__(128) gemm_wmma(const half *A, const half *B, O
         if (act == ACT_GELU) v = gelu(v);
         if (res) v += res[g];
         put(&C[g], v);
+    }
+}
+
+// g4: the matmul reworked after the second T4 run (our WMMA matmuls at 9-14 TFLOP/s, cuBLAS at 24-32 on the same
+// shapes). Two changes to gemm_wmma:
+//  1. Double buffering. Each thread loads the NEXT k-tile from global memory into registers before the tensor cores
+//     work on the current one, then stores it into the other shared-memory buffer. Loads and math overlap, and there
+//     is one __syncthreads per k-step instead of two. (sm_75 has no cp.async, so the prefetch goes through registers.)
+//  2. Larger warp tiles: 128 x 64 per block, 64 x 32 per warp (4 x 2 fragments). A warp now does 8 MMAs per 6
+//     fragment loads instead of 4 per 4.
+// The epilogue reuses the dead tile buffers: each warp stages 16 x 32 of its results at a time, and 32 lanes write one
+// row of 32 consecutive columns, so stores stay coalesced. M a multiple of 128, N of 64, K of 32.
+constexpr int GM = 128, GN = 64, GK = 32, GPAD = 8;
+constexpr int GA_EL = GM * (GK + GPAD), GB_EL = GK * (GN + GPAD);
+template <class OutT>
+__global__ void __launch_bounds__(128) gemm_wmma_db(const half *A, const half *B, OutT *C, int M, int N, int K,
+                                                    const float *bias, int act, const float *res) {
+    __shared__ __align__(32) half smem[2 * GA_EL + 2 * GB_EL];
+    auto As = [&](int buf, int r, int c) -> half * { return smem + buf * GA_EL + r * (GK + GPAD) + c; };
+    auto Bs = [&](int buf, int r, int c) -> half * { return smem + 2 * GA_EL + buf * GB_EL + r * (GN + GPAD) + c; };
+    int tid = threadIdx.x, warp = tid / 32, lane = tid % 32, wy = warp / 2, wx = warp % 2;
+    int bm = blockIdx.y * GM, bn = blockIdx.x * GN;
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[4][2];
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+#pragma unroll
+        for (int j = 0; j < 2; j++) wmma::fill_fragment(acc[i][j], 0.0f);
+
+    // The next tile, in flight in registers: A is 128 x 32 (4 int4 per thread), B is 32 x 64 (2 per thread).
+    // Written out inline, loaded with __ldg: plain int4 struct copies went through a 96-byte stack frame (clang).
+    int4 ra0, ra1, ra2, ra3, rb0, rb1;
+    const int ar = tid / 4, ac = tid % 4 * 8, br = tid / 8, bc = tid % 8 * 8;  // rows ar + 32i, br + 16i
+#define G4_LOAD(k0)                                                                                                    \
+    ra0 = __ldg((const int4 *)&A[(size_t)(bm + ar) * K + (k0) + ac]);                                                  \
+    ra1 = __ldg((const int4 *)&A[(size_t)(bm + ar + 32) * K + (k0) + ac]);                                             \
+    ra2 = __ldg((const int4 *)&A[(size_t)(bm + ar + 64) * K + (k0) + ac]);                                             \
+    ra3 = __ldg((const int4 *)&A[(size_t)(bm + ar + 96) * K + (k0) + ac]);                                             \
+    rb0 = __ldg((const int4 *)&B[(size_t)((k0) + br) * N + bn + bc]);                                                  \
+    rb1 = __ldg((const int4 *)&B[(size_t)((k0) + br + 16) * N + bn + bc]);
+#define G4_STORE(buf)                                                                                                  \
+    *(int4 *)As(buf, ar, ac) = ra0;                                                                                    \
+    *(int4 *)As(buf, ar + 32, ac) = ra1;                                                                               \
+    *(int4 *)As(buf, ar + 64, ac) = ra2;                                                                               \
+    *(int4 *)As(buf, ar + 96, ac) = ra3;                                                                               \
+    *(int4 *)Bs(buf, br, bc) = rb0;                                                                                    \
+    *(int4 *)Bs(buf, br + 16, bc) = rb1;
+
+    int nk = K / GK;
+    G4_LOAD(0)
+    G4_STORE(0)
+    __syncthreads();
+    for (int t = 0; t < nk; t++) {
+        int buf = t & 1;
+        if (t + 1 < nk) {  // issued now, used after the math below
+            G4_LOAD((t + 1) * GK)
+        }
+#pragma unroll
+        for (int kk = 0; kk < GK; kk += 16) {
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> af[4];
+            wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> bf[2];
+#pragma unroll
+            for (int i = 0; i < 4; i++) wmma::load_matrix_sync(af[i], As(buf, wy * 64 + i * 16, kk), GK + GPAD);
+#pragma unroll
+            for (int j = 0; j < 2; j++) wmma::load_matrix_sync(bf[j], Bs(buf, kk, wx * 32 + j * 16), GN + GPAD);
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+#pragma unroll
+                for (int j = 0; j < 2; j++) wmma::mma_sync(acc[i][j], af[i], bf[j], acc[i][j]);
+        }
+        // Safe with one barrier: buf ^ 1 was last read in step t - 1, and the barrier at the end of t - 1 is behind us.
+        if (t + 1 < nk) {
+            G4_STORE(buf ^ 1)
+        }
+        __syncthreads();
+    }
+#undef G4_LOAD
+#undef G4_STORE
+
+    constexpr int LDS = 32 + 4;
+    float *S = reinterpret_cast<float *>(smem) + warp * 16 * LDS;  // 4 warps x 2.3 KB, inside the dead A buffers
+    int col = bn + wx * 32 + lane;
+    float b = bias[col];
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        wmma::store_matrix_sync(S, acc[i][0], LDS, wmma::mem_row_major);
+        wmma::store_matrix_sync(S + 16, acc[i][1], LDS, wmma::mem_row_major);
+        __syncwarp();
+#pragma unroll 4
+        for (int r = 0; r < 16; r++) {
+            size_t g = (size_t)(bm + wy * 64 + i * 16 + r) * N + col;
+            float v = S[r * LDS + lane] + b;
+            if (act == ACT_GELU) v = gelu(v);
+            if (res) v += res[g];
+            put(&C[g], v);
+        }
+        __syncwarp();
     }
 }
 
@@ -609,6 +707,34 @@ static std::vector<Version> versions() {
                          break;
                      case OP_FC2:
                          gemm_wmma<<<dim3(d / WN, T / WM), 128>>>(D.mh, D.wh[W_2], D.y, T, d, F, D.w[W_B2], ACT_NONE, D.h);
+                         break;
+                     }
+                 },
+                 [](Dev &D, int s) -> std::pair<const void *, bool> {
+                     const void *p[NSTAGE] = {D.a1h, D.qkvh, D.atth, D.h, D.a2h, D.mh, D.y};
+                     bool hf[NSTAGE] = {true, true, true, false, true, true, false};
+                     return {p[s], hf[s]};
+                 }});
+    v.push_back({"g4_fp16_gemm2", "fp16", "g3 + matmuls double-buffered with 64 x 32 warp tiles", 5e-2,
+                 [](Dev &D, int op) {
+                     int T = D.T, d = D.d, F = D.F, H = D.H;
+                     switch (op) {
+                     case OP_LN1: layernorm<<<T / 8, 256>>>(D.x, D.w[W_LN1_G], D.w[W_LN1_B], D.a1h, T, d); break;
+                     case OP_QKV:
+                         gemm_wmma_db<<<dim3(3 * d / GN, T / GM), 128>>>(D.a1h, D.wh[W_QKV], D.qkvh, T, 3 * d, d,
+                                                                      D.w[W_BQKV], ACT_NONE, (const float *)nullptr);
+                         break;
+                     case OP_ATTN: flash_wmma2<<<dim3(H, T / 64), 128>>>(D.qkvh, D.atth, T, d); break;
+                     case OP_ATTN_OUT:
+                         gemm_wmma_db<<<dim3(d / GN, T / GM), 128>>>(D.atth, D.wh[W_O], D.h, T, d, d, D.w[W_BO], ACT_NONE, D.x);
+                         break;
+                     case OP_LN2: layernorm<<<T / 8, 256>>>(D.h, D.w[W_LN2_G], D.w[W_LN2_B], D.a2h, T, d); break;
+                     case OP_FC1:
+                         gemm_wmma_db<<<dim3(F / GN, T / GM), 128>>>(D.a2h, D.wh[W_1], D.mh, T, F, d, D.w[W_B1], ACT_GELU,
+                                                                  (const float *)nullptr);
+                         break;
+                     case OP_FC2:
+                         gemm_wmma_db<<<dim3(d / GN, T / GM), 128>>>(D.mh, D.wh[W_2], D.y, T, d, F, D.w[W_B2], ACT_NONE, D.h);
                          break;
                      }
                  },
