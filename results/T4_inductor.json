@@ -1,0 +1,18 @@
+{
+ "device": "Tesla T4",
+ "torch": "2.14.1+cu130",
+ "precision": "fp16",
+ "generated_kernels": [
+  "triton_per_fused_native_layer_norm_0",
+  "triton_per_fused_add_native_layer_norm_1",
+  "triton_poi_fused_add_gelu_2",
+  "triton_poi_fused_add_3"
+ ],
+ "launches": 4,
+ "extern_calls": {
+  "extern_kernels.addmm": 2,
+  "extern_kernels.mm": 2,
+  "aten._scaled_dot_product_efficient_attention": 1
+ },
+ "note": "from the printed summary; the generated source (T4_inductor.py) stayed on Colab"
+}

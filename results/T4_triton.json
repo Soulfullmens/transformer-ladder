@@ -1,0 +1,79 @@
+{
+ "device": "Tesla T4",
+ "triton": "3.8.0",
+ "torch": "2.14.1+cu130",
+ "T": 1024,
+ "note": "Colab, run 1 (results/T4_triton_run1_log.txt); times from the printed ms. On sm_75 Triton compiles tl.dot to FMAs (results/triton_codegen_check.txt)",
+ "versions": [
+  {
+   "version": "t1_triton",
+   "precision": "fp16",
+   "seconds": 0.030035,
+   "max_abs_err": 0.00078,
+   "correct": true,
+   "ops": {
+    "ln1": 6.2e-05,
+    "qkv": 0.0028889999999999996,
+    "attention": 0.018901,
+    "attn_out+res": 0.0010129999999999998,
+    "ln2": 9.5e-05,
+    "fc1+gelu": 0.0038439999999999998,
+    "fc2+res": 0.0037679999999999996
+   }
+  },
+  {
+   "version": "t2_ln_fused",
+   "precision": "fp16",
+   "seconds": 0.031238,
+   "max_abs_err": 0.00081,
+   "correct": true,
+   "ops": {
+    "ln1": 5.5e-05,
+    "qkv": 0.003378,
+    "attention": 0.018940000000000002,
+    "attn_out+res": 0.000985,
+    "ln2": 5.2e-05,
+    "fc1+gelu": 0.00453,
+    "fc2+res": 0.00377
+   }
+  }
+ ],
+ "matmul_vs_cublas_tflops": [
+  {
+   "shape": "qkv",
+   "M": 1024,
+   "K": 768,
+   "N": 2304,
+   "triton": 1.3,
+   "cublas": 31.7,
+   "best_config": "64x64x32, 4 warps, 2 stages"
+  },
+  {
+   "shape": "attn_out",
+   "M": 1024,
+   "K": 768,
+   "N": 768,
+   "triton": 1.3,
+   "cublas": 16.4,
+   "best_config": "64x64x32, 4 warps, 2 stages"
+  },
+  {
+   "shape": "fc1",
+   "M": 1024,
+   "K": 768,
+   "N": 3072,
+   "triton": 1.3,
+   "cublas": 24.1,
+   "best_config": "64x64x32, 4 warps, 2 stages"
+  },
+  {
+   "shape": "fc2",
+   "M": 1024,
+   "K": 3072,
+   "N": 768,
+   "triton": 1.3,
+   "cublas": 24.3,
+   "best_config": "64x64x32, 4 warps, 2 stages"
+  }
+ ]
+}

@@ -61,7 +61,9 @@ gets to the hardware's limit:
       and the matrix-engine roof
 - [x] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
       op on the roofline, and the whole layer compared against PyTorch eager and `torch.compile`
-- [ ] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output
+- [~] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output. Built and correct on the
+  T4, but Triton has no tensor-core path for the T4 (0 `mma` instructions on sm_75), so it runs at 1.3 TFLOP/s;
+  see [L4_compilers](L4_compilers/README.md). Needs an sm_80+ GPU for real numbers
 - [x] **Multiple processes (CPU):** backward pass, data-parallel training with our ring all-reduce, bucketed
       overlap and ZeRO-1, scaling efficiency and a time breakdown
 - [ ] **Multiple GPUs:** your ring all-reduce vs NCCL on 2 GPUs (written, needs a GPU run)
@@ -76,7 +78,7 @@ gets to the hardware's limit:
   L2_gpu/                 the whole layer in CUDA (g0 simple, g1 fused FP32, g2/g3 tensor cores) vs PyTorch
   L3_allreduce/           ring.h (the ring), ring_mpi.c, ring_cuda.cu, plot.py
   L3b_data_parallel/      layer_train.h (forward+backward in C), gradcheck.c, dp_train.c, run.py, plot.py
-  L4_compilers/           the layer in Triton (checked on CPU, T4 run pending) + what torch.compile generates
+  L4_compilers/           the layer in Triton, what torch.compile generates, and why Triton is slow on a T4
   L5_chip/ L6_reading/    plans
   tools/cuda_check.sh     compile-check CUDA for sm_75 without a GPU (clang + ptxas)
   results/                measured JSON + plots (committed; each file says which machine)

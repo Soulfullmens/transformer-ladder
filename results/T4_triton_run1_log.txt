@@ -1,0 +1,33 @@
+# Colab Tesla T4, 2026-12-10, `make gpu-triton` at commit d8fe9a8. Triton 3.8.0, torch 2.14.1+cu130. Pasted output;
+# the golden-file table and git lines are left out.
+python3 L4_compilers/layer_triton.py data/golden_T128.bin
+t1_triton  every op vs float64 reference: ln1 3.9e-04 qkv 4.9e-04 attention 3.5e-04 attn_out+res 9.1e-05 ln2 3.9e-04 fc1+gelu 4.7e-04 fc2+res 1.7e-04
+t1_triton           1.705 ms     1081 GFLOP/s  max_err 7.6e-04 OK
+t2_ln_fused every op: qkv 4.9e-04 attention 3.5e-04 attn_out+res 9.1e-05 fc1+gelu 4.7e-04 fc2+res 1.7e-04 (ln1, ln2 fused)
+t2_ln_fused         1.806 ms     1021 GFLOP/s  max_err 7.6e-04 OK
+ALL OK
+
+python3 L4_compilers/layer_triton.py data/golden_T1024.bin results/T4_triton.json
+t1_triton          30.035 ms      539 GFLOP/s  max_err 7.8e-04 OK
+    ln1 0.062  qkv 2.889  attention 18.901  attn_out+res 1.013  ln2 0.095  fc1+gelu 3.844  fc2+res 3.768
+t2_ln_fused        31.238 ms      518 GFLOP/s  max_err 8.1e-04 OK
+    ln1 0.055  qkv 3.378  attention 18.940  attn_out+res 0.985  ln2 0.052  fc1+gelu 4.530  fc2+res 3.770
+matmul alone, Triton vs torch.matmul (cuBLAS), FP16:
+    qkv       triton   1.3 TFLOP/s   cublas  31.7 TFLOP/s   (best tile 64x64x32, 4 warps, 2 stages)
+    attn_out  triton   1.3 TFLOP/s   cublas  16.4 TFLOP/s   (best tile 64x64x32, 4 warps, 2 stages)
+    fc1       triton   1.3 TFLOP/s   cublas  24.1 TFLOP/s   (best tile 64x64x32, 4 warps, 2 stages)
+    fc2       triton   1.3 TFLOP/s   cublas  24.3 TFLOP/s   (best tile 64x64x32, 4 warps, 2 stages)
+ALL OK
+
+python3 L4_compilers/inductor_dump.py data/golden_T1024.bin results/T4_inductor
+torch 2.14.1+cu130 on cuda: 4 generated kernels, 4 launches per forward
+    triton_per_fused_add_native_layer_norm_1
+    triton_per_fused_native_layer_norm_0
+    triton_poi_fused_add_3
+    triton_poi_fused_add_gelu_2
+left to libraries:
+    extern_kernels.addmm  x2
+    extern_kernels.mm  x2
+    torch.ops.aten._scaled_dot_product_efficient_attention.default  x1
+
+# Why Triton is slow here: results/triton_codegen_check.txt. On sm_75, tl.dot compiles to FMAs, not tensor cores.

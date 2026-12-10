@@ -1,0 +1,5 @@
+triton 3.9.0; counts are PTX instructions in the kernel's code (one k-step of the loop)
+sm_75  matmul 64x64x32        tensor-core mma    0   fma  1024   registers 255   spill stores 716 B
+sm_75  flash attention 64x64  tensor-core mma    0   fma  4104   registers  64   spill stores 9776 B
+sm_80  matmul 64x64x32        tensor-core mma   16   fma     0   registers 168   spill stores 0 B
+sm_80  flash attention 64x64  tensor-core mma   64   fma     2   registers 255   spill stores 0 B
