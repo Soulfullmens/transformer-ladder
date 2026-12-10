@@ -76,7 +76,8 @@ gets to the hardware's limit:
   L2_gpu/                 the whole layer in CUDA (g0 simple, g1 fused FP32, g2/g3 tensor cores) vs PyTorch
   L3_allreduce/           ring.h (the ring), ring_mpi.c, ring_cuda.cu, plot.py
   L3b_data_parallel/      layer_train.h (forward+backward in C), gradcheck.c, dp_train.c, run.py, plot.py
-  L4_compilers/ L5_chip/ L6_reading/   plans
+  L4_compilers/           the layer in Triton (checked on CPU, T4 run pending) + what torch.compile generates
+  L5_chip/ L6_reading/    plans
   tools/cuda_check.sh     compile-check CUDA for sm_75 without a GPU (clang + ptxas)
   results/                measured JSON + plots (committed; each file says which machine)
   data/                   golden files (generated, not committed)

@@ -11,7 +11,8 @@
 #
 # GPU (Kaggle "GPU T4 x2" or Colab T4; needs nvcc, cuBLAS, NCCL):
 #   make gpu         T4 peaks, GEMM ladder, ring all-reduce vs NCCL, and their rooflines
-#   make gpu-layer   the whole layer in CUDA (3 versions) vs PyTorch eager/compile -> results/T4_layer*
+#   make gpu-layer   the whole layer in CUDA (4 versions) vs PyTorch eager/compile -> results/T4_layer*
+#   make gpu-triton  the layer in Triton (Layer 4) + what torch.compile generates  -> results/T4_triton*, T4_inductor*
 PY      ?= python3
 NVCC    ?= nvcc
 ARCH    ?= sm_75
@@ -67,7 +68,15 @@ gpu-layer: golden | bin
 	$(PY) L2_gpu/bench_torch.py data/golden_T1024.bin $(R)/T4_layer_torch.json
 	$(PY) L2_gpu/plot.py
 
+# Layer 4: the layer in Triton (needs a GPU; TRITON_INTERPRET=1 checks it on a CPU), and what torch.compile generates
+gpu-triton: golden
+	$(PY) spec/layer.py --golden --T 128 > /dev/null
+	$(PY) L4_compilers/layer_triton.py data/golden_T128.bin
+	$(PY) L4_compilers/layer_triton.py data/golden_T1024.bin $(R)/T4_triton.json
+	$(PY) L4_compilers/inductor_dump.py data/golden_T1024.bin $(R)/T4_inductor
+	$(PY) L2_gpu/plot.py
+
 bin:
 	mkdir -p bin
 
-.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu gpu-layer
+.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu gpu-layer gpu-triton

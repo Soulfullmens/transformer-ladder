@@ -1,5 +1,7 @@
 """The reference layer and its C implementations."""
 
+import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -159,3 +161,14 @@ def test_gpu_reference_matches_golden(tmp_path):
     subprocess.run(["g++", "-O2", "-I", str(ROOT / "L2_gpu"), str(src), "-o", str(exe)], check=True)
     r = subprocess.run([str(exe), str(golden)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(importlib.util.find_spec("triton") is None or importlib.util.find_spec("torch") is None,
+                    reason="needs torch and triton")
+def test_triton_layer_in_interpreter(tmp_path):
+    """Layer 4's Triton kernels, run by Triton's CPU interpreter, match the float64 reference op by op."""
+    golden = layer.write_golden(layer.LayerConfig(T=64), tmp_path / "g.bin")
+    env = dict(os.environ, TRITON_INTERPRET="1")
+    r = subprocess.run([sys.executable, str(ROOT / "L4_compilers/layer_triton.py"), str(golden)], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "ALL OK" in r.stdout, r.stdout + r.stderr
