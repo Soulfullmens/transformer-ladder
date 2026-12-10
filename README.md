@@ -1,96 +1,104 @@
 # transformer-ladder
 
-**One transformer layer, optimized at every level of the stack, from a single CPU core to multiple GPUs, with
-rooflines that show how close each version gets to the hardware's limit.**
+**One GPT-2 transformer layer, made fast by hand at every level of the stack: C with AVX-512 and Intel AMX on a CPU,
+CUDA with tensor cores on a GPU, Triton, and a hand-written ring all-reduce for multi-process training. Every number
+is measured on real hardware, checked against a reference, and placed on a roofline.**
 
-Most portfolios show a model that was trained. This repo shows the layer underneath, made fast by hand: C with
-AVX-512, CUDA with tensor cores, Triton, and a hand-written all-reduce across GPUs. Every step is measured, checked
-against a reference, and explained. It follows a six-layer learning path (the "ladder" below): computer architecture →
-performance engineering → multi-GPU → AI compilers → chip design → staying current.
+The layer is GPT-2-small's decoder block at sequence length 1024 (d = 768, 12 heads, MLP 3072): 16.2 GFLOP per
+forward pass. It is defined once in [`spec/layer.py`](spec/layer.py), which writes a golden input/weights/output file
+that every implementation is checked against, op by op.
 
-**The workload:** one GPT-2-small decoder layer (T = 1024, d = 768, 12 heads, MLP 3072): 16.2 GFLOP and 110 MB of
-compulsory DRAM traffic per forward pass. It's defined once in [`spec/layer.py`](spec/layer.py), which writes a golden
-input/weights/output file that every implementation (C, CUDA, Triton, multi-GPU) is checked against.
+## Results at a glance
 
-## Results so far
+| Level | Hardware | Start | Best | Speed-up | Reference point |
+|---|---|---|---|---|---|
+| [CPU](L2_perf/LOG.md) | 4 cores, AVX-512 + AMX | 48.6 s | **10.4 ms** | 4,691× | FP32 version at 50% of the measured roof |
+| [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 31.5 ms | **1.78 ms** | 17.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
+| [All-reduce](L3_allreduce/README.md) | 4 MPI processes | naive reduce-to-root | ring | 2.5–3.5× | matches `MPI_Allreduce` |
+| [Data-parallel training](L3b_data_parallel/README.md) | 4 MPI processes | plain all-reduce, 80% | ZeRO-1, **88%** | | weak-scaling efficiency |
+| [Triton](L4_compilers/README.md) | Tesla T4 | | 30 ms, correct | | explains why: no tensor-core path on sm_75 |
 
-**CPU, 4 cores ([Layer 2 log](L2_perf/LOG.md)): 48.6 s → 10.4 ms, 4,691× faster.** In FP32 on the AVX-512 vector
-units it reaches 50% of the measured roof (39.9 ms, 1,218×). Then the matmuls *and* FlashAttention move onto the CPU's
-built-in matrix engine (Intel AMX, BF16), the CPU's version of a GPU tensor core, for another 3.9×. On the roofline,
-that faster engine moves the ridge point from 19 to 307 FLOP/byte and turns attention memory-bound, the same shift
-that drove FlashAttention-4 on GPUs.
+![The whole layer on a Tesla T4](results/T4_layer.png)
 
-![speedup](results/speedup_cpu.png)
-![CPU roofline](results/roofline_cpu.png)
+## What this shows
 
-**All-reduce, 4 MPI ranks ([Layer 3](L3_allreduce/README.md)):** a hand-written ring is correct at every size,
-matches the library `MPI_Allreduce`, and is 2.5–3.5× faster than a naive reduce-to-root on large messages.
+- **Kernel engineering on CPU and GPU.** Cache blocking, an AVX-512 microkernel, Intel AMX tiles, shared-memory and
+  register tiling, WMMA tensor cores, fused epilogues (bias, GELU, residual inside the matmul), and FlashAttention
+  written three times (C, CUDA FP32, CUDA tensor cores).
+- **Performance analysis, not just speed.** Measured roofs instead of spec-sheet peaks, a per-op roofline for every
+  version, and a profile that says where the remaining time goes and why.
+- **Distributed training from first principles.** A backward pass checked by finite differences, a ring all-reduce,
+  communication overlap, and ZeRO-1 sharding of the optimizer.
+- **Compilers.** What `torch.compile` actually generates for this layer, and an instruction-level check of what Triton
+  emits for different GPU generations.
 
-**Training on several processes ([Layer 3b](L3b_data_parallel/README.md)):** the layer's backward pass in NumPy
-(checked by finite differences) and in C (within 1e-6 of NumPy), then data-parallel training with *our* ring: 1, 2 or
-4 processes give the same loss curve (to 5e-9). Overlapping communication with the backward pass hides it, but on a
-4-core CPU the communication thread steals compute. ZeRO-1 (each process updates only 1/P of the weights) wins:
-**88% weak-scaling efficiency at 4 ranks** vs 80% for plain all-reduce.
+## Three numbers that were wrong, and what they taught
 
-![training](results/L3b_training.png)
+Benchmarks lie quietly. Each of these was caught because the number was physically impossible, and each run is kept
+in `results/` as a log.
 
-**GPU (Tesla T4 on Colab, [log](results/T4_run3_log.txt)):** every kernel is correct on real hardware. Measured
-roofs: FP32 7.05 TFLOP/s, FP16 tensor cores 62.0 TFLOP/s, DRAM 232 GB/s. The T4 sat at its 70 W power cap and ran at
-1380 MHz, not its 1590 MHz boost clock, and the FP32 roof matches that clock to 0.3% (40 SMs × 64 lanes × 2 × 1.38 GHz
-= 7.07). On the fc1 shape, the hand-written GEMM ladder goes naive 0.41 → shared-memory tiles 0.82 → register tiles
-3.6 TFLOP/s (51% of the FP32 roof; cuBLAS gets 90%), and hand-written tensor cores (WMMA) reach 14.4 TFLOP/s against
-cuBLAS's 27.1. Getting a trustworthy peak took three runs. Run 1 reported an impossible 109 TFLOP/s tensor "peak"
-(the compiler had deleted half the benchmark), and run 2 an impossible clock: both are kept as logs.
+1. **A tensor-core "peak" of 109 TFLOP/s on a GPU whose spec is 65.** The benchmark read only part of its result, so
+   the compiler most likely deleted half the work. Reading every element gave 62.0 TFLOP/s.
+2. **A clock speed of 209 MHz.** The in-kernel clock reading moved around the maths. Sampling `nvidia-smi` instead
+   showed the real story: the T4 sat at its 70 W power cap and ran at 1380 MHz, not its 1590 MHz boost. The measured
+   FP32 roof matches that clock to 0.3% (40 SMs × 64 lanes × 2 × 1.38 GHz = 7.07 TFLOP/s; measured 7.05).
+3. **Triton at 1.3 TFLOP/s against cuBLAS at 24–32.** The kernels were correct. Compiling them for the T4 (sm_75) and
+   for an A100-class GPU (sm_80) and counting instructions showed why: on sm_75, Triton emits **0** tensor-core
+   instructions and falls back to plain FMAs. `torch.compile` on the same GPU avoids this by sending matmuls to cuBLAS.
 
-![T4 roofline](results/T4_gemm.png)
+## Where the GPU time goes
 
-**The whole layer on the T4 ([L2_gpu](L2_gpu/README.md)):** four CUDA versions, all correct op by op. Simple FP32
-31.5 ms → fused FP32 with FlashAttention 5.91 ms → FP16 tensor cores 2.11 ms → reworked tensor-core attention
-**1.78 ms (17.7×)**, vs PyTorch 0.80 ms (`torch.compile`, FP16). The attention rework (3 blocks per SM instead of 1,
-output kept in tensor-core registers, heavy tiles first) took attention from 0.92 to 0.55 ms; the matmuls, at half of
-cuBLAS speed, are now the bigger gap.
+Version by version on the T4 (whole layer, T = 1024):
 
-![T4 layer](results/T4_layer.png)
+| Version | Time | What changed |
+|---|---|---|
+| g0, simple FP32 | 31.5 ms | attention writes and re-reads 48 MB of scores |
+| g1, fused FP32 | 5.91 ms | FlashAttention: attention 16.3 → 1.0 ms; bias/GELU/residual fused into the matmuls |
+| g2, FP16 tensor cores | 2.11 ms | every matmul and attention on tensor cores |
+| g3, attention reworked | **1.78 ms** | 3 attention blocks per SM instead of 1, output kept in tensor-core registers, heaviest tiles first: attention 0.92 → 0.55 ms |
+| g4, matmul reworked | *GPU run pending* | double-buffered loads, larger warp tiles |
 
-## The proof project: what "done" means
+The remaining 2.2× gap to PyTorch is mostly the matmuls: ours run at 9–14 TFLOP/s, cuBLAS at 24–32 on the same shapes.
+In the other direction, our kernels fuse GELU into the matmul, which `torch.compile` cannot do around a cuBLAS call.
 
-A single repo where this one layer is optimized at every level, with rooflines that show how close each version
-gets to the hardware's limit:
+![Every op on the T4 roofline](results/T4_layer_roofline.png)
 
-- [x] **CPU:** the layer in C from 0.33 → 1,562 GFLOP/s, every step logged, per-op roofline against both the vector
-      and the matrix-engine roof
-- [x] **One GPU:** the layer in CUDA on a T4: tensor-core GEMMs with fused epilogues + causal flash attention, each
-      op on the roofline, and the whole layer compared against PyTorch eager and `torch.compile`
-- [~] **Triton:** the same fused kernels in Triton, vs your CUDA and vs Inductor's output. Built and correct on the
-  T4, but Triton has no tensor-core path for the T4 (0 `mma` instructions on sm_75), so it runs at 1.3 TFLOP/s;
-  see [L4_compilers](L4_compilers/README.md). Needs an sm_80+ GPU for real numbers
-- [x] **Multiple processes (CPU):** backward pass, data-parallel training with our ring all-reduce, bucketed
-      overlap and ZeRO-1, scaling efficiency and a time breakdown
-- [ ] **Multiple GPUs:** your ring all-reduce vs NCCL on 2 GPUs (written, needs a GPU run)
-- [ ] **One-page summary:** a table of version → time → % of roof at every level, and the three biggest lessons
+## CPU and multi-process results
 
-## Layout
+**CPU, 4 cores: 48.6 s → 10.4 ms.** The first 1,218× comes from loop order, blocking, an AVX-512 microkernel,
+FlashAttention, fusion and OpenMP (39.9 ms, 50% of the measured FP32 roof). The last 3.9× moves the matmuls and
+attention onto Intel AMX, the CPU's matrix engine. On the roofline that moves the ridge point from 19 to 307 FLOP/byte
+and turns attention memory-bound. Every step is in the [Layer 2 log](L2_perf/LOG.md).
 
-```
-  spec/layer.py           the layer: reference forward, FLOP/byte inventory per op, golden file writer
-  L1_roofline/            cpu_peak.c, roofline.py, cuda/{peak,gemm}.cu
-  L2_perf/                v0_naive.c … v8_amx_attention.c, bench.c, median.py, LOG.md
-  L2_gpu/                 the whole layer in CUDA (g0 simple, g1 fused FP32, g2/g3 tensor cores) vs PyTorch
-  L3_allreduce/           ring.h (the ring), ring_mpi.c, ring_cuda.cu, plot.py
-  L3b_data_parallel/      layer_train.h (forward+backward in C), gradcheck.c, dp_train.c, run.py, plot.py
-  L4_compilers/           the layer in Triton, what torch.compile generates, and why Triton is slow on a T4
-  L5_chip/ L6_reading/    plans
-  tools/cuda_check.sh     compile-check CUDA for sm_75 without a GPU (clang + ptxas)
-  results/                measured JSON + plots (committed; each file says which machine)
-  data/                   golden files (generated, not committed)
-```
+![CPU speed-up](results/speedup_cpu.png)
 
-## Running it
+**Data-parallel training.** The layer's backward pass in C (within 1e-6 of NumPy, which is itself checked by finite
+differences), trained on 1, 2 and 4 processes with our own ring all-reduce: the loss curves agree to 5e-9. Overlapping
+communication with the backward pass hides it but, on a 4-core machine, the communication thread steals compute.
+The biggest cost turned out to be the optimizer step, not communication, so ZeRO-1 (each process updates only its
+quarter of the weights) wins: 88% weak-scaling efficiency at 4 processes.
 
-On a CPU (Linux, gcc with OpenMP; AVX-512 or AVX2 for the fast versions; OpenMPI for `mpi`):
+![Training](results/L3b_training.png)
+
+## Run it
+
+**GPU, free, in Google Colab** (Runtime → Change runtime type → T4 GPU), one cell each:
 
 ```bash
-pip install numpy matplotlib
+!git clone https://github.com/Soulfullmens/transformer-ladder && cd transformer-ladder && make gpu-layer
+```
+
+```bash
+!cd transformer-ladder && make gpu && make gpu-triton
+```
+
+`gpu-layer` builds and checks every CUDA version of the layer, then times it against PyTorch. Any op that disagrees
+with the CPU reference prints `WRONG` next to its name.
+
+**CPU** (Linux, gcc with OpenMP; AVX-512 for v3 and later, Intel AMX for v7/v8; OpenMPI for the multi-process parts):
+
+```bash
+pip install numpy matplotlib pytest
 ```
 
 ```bash
@@ -98,51 +106,50 @@ make golden cpu-peak l2 roofline
 ```
 
 ```bash
-make mpi
+make mpi gradcheck dp
 ```
 
-```bash
-make gradcheck dp
+As root in a container, OpenMPI needs `MPIFLAGS=--allow-run-as-root`. On a CPU without AVX-512, build only the early
+versions: `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
+
+**Tests:** `pytest -q` checks the reference layer, the C versions, the backward pass, the GPU's CPU reference and (if
+`torch` and `triton` are installed) the Triton kernels in Triton's CPU interpreter. They run on every push.
+
+## Layout
+
+```
+spec/layer.py           the layer: reference forward and backward, FLOP/byte per op, golden files
+L1_roofline/            measured CPU and GPU peaks, the GEMM ladder (naive → cuBLAS), roofline plots
+L2_perf/                the layer in C, v0_naive … v8_amx_attention, and the log of every step
+L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTorch
+L3_allreduce/           ring all-reduce in MPI and CUDA
+L3b_data_parallel/      forward + backward in C, data-parallel training, overlap, ZeRO-1
+L4_compilers/           the layer in Triton, what torch.compile generates, Triton codegen check
+tools/cuda_check.sh     compile-check CUDA for the T4 on a machine without a GPU
+results/                every measured number (JSON), plot and GPU run log, with the machine it came from
 ```
 
-Running as root (e.g. in a container)? OpenMPI needs `make mpi dp MPIFLAGS=--allow-run-as-root`.
+## How the numbers are kept honest
 
-`v3` and later use AVX-512 intrinsics, and `v7`/`v8` need Intel AMX (Sapphire Rapids or newer Xeons). On other
-machines, build only the versions your CPU supports, e.g. `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
-Porting the v3 microkernel to AVX2 (6 × 16 tile, 12 ymm accumulators) is a good exercise.
+- Every result is measured, checked against the golden output, and committed with the code that produced it. Roofs
+  are measured on the machine, not taken from spec sheets.
+- Every result file names its machine. The CPU numbers come from a shared 4-core cloud VM. The GPU numbers come from
+  free Colab T4s, and the GPU run logs are committed as pasted.
+- Cloud machines are noisy: CPU versions run as 3 separate processes and keep the median, and gains smaller than the
+  noise are not claimed. When PyTorch's own timings moved 2× between two Colab sessions, both were kept and the
+  faster one is the baseline.
 
-### Running on Kaggle (GPU)
+## Not done yet
 
-1. New notebook → Settings → Accelerator → **GPU T4 × 2** (two T4s, which Layer 3 needs; one T4 works for Layer 1).
-2. In a cell:
-   ```bash
-   !git clone https://github.com/Soulfullmens/transformer-ladder && cd transformer-ladder && make gpu
-   ```
-   If NCCL isn't installed system-wide, `tools/nccl_flags.sh` finds the copy that PyTorch's pip package brings.
-3. Copy `results/T4_*.json`, `L3_cuda.json` and the `.png` files back into the repo and commit them. Write down the
-   driver and CUDA versions the run printed: GPU numbers mean nothing without them.
+- **g4** (the reworked matmul): written and compile-checked, waiting for a GPU run.
+- **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
+- **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 
-If a kernel prints `WRONG`, it disagreed with cuBLAS or with the exact all-reduce check. That's the first thing to fix.
+## How this was built
 
-## Honesty rules for every number in this repo
-
-- Every result is **measured**, checked against the golden output, and committed
-  with the code that produced it. Nothing is estimated or copied from a spec sheet, except the T4 spec roof in
-  `hw/t4_spec.json`, which is labelled as such. The machine is recorded next to the numbers: the CPU results so far
-  come from the 4-core AVX-512 VM described at the top of the [Layer 2 log](L2_perf/LOG.md); GPU JSONs record the
-  device name and the run prints driver and clocks.
-- Rooflines use **measured** roofs (`cpu_peak.c`, `peak.cu`), not marketing peaks.
-- Shared cloud machines are noisy (this VM: 5–35% between processes, and even the measured peaks move between
-  days). Each version is run as 3 separate processes and the median is kept; all tables come from one session. Don't
-  claim gains smaller than the noise.
-
-## Related project
-
-[Alien Silicon](https://github.com/Soulfullmens/alien-silicon) simulates chips nobody has built and asks AI to write
-kernels for them. This repo is the opposite: real hardware, measured. They meet in two places. The T4 roofs measured
-here can calibrate Alien Silicon's `t4.json` chip profile, and the hand-written CUDA kernels here are the baselines
-that its engine-found kernels must beat.
+Written with Claude Code as an AI pair programmer. The design decisions, the GPU runs on Colab and the debugging of
+each wrong number are documented step by step in the logs and commit history.
 
 ## License
 
-AGPL-3.0, the same as Alien Silicon. Change it before the first outside contribution if you'd prefer MIT/Apache.
+AGPL-3.0.
