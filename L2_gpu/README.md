@@ -159,10 +159,23 @@ All four versions matched the golden output at all 1024 positions, and every tim
   to compute the statistics once (in the previous op's last block) and pass them along. So the best version depends
   on the batch: d3 for 1 to 4 sequences, d1 for 16 and more, which is how serving systems pick kernels too.
 
-**d4 (pending a GPU run).** Built to fix both batch-16/32 problems above: no repeated LayerNorm work, and tensor
-cores where batch 32 hits the CUDA cores' FLOP limit (32 FLOPs per weight byte, the T4's FP32 ridge is 30). Compiles
-for sm_75 with no spills (73 registers, 13 KB shared memory at batch 32). The goal: d4 as fast as d3 at batch 1 and 4
-and at least as fast as d1 at batch 16 and 32, so one version is best everywhere.
+### d4: one version best at every batch (`results/T4_decode_run3_log.txt`)
+
+All five versions matched the golden output at all 1024 positions, and every timed configuration matched.
+
+| Context 1024 | d1_split | d3_graph | **d4_adaptive** | d4: % of DRAM roof |
+|---|---|---|---|---|
+| batch 1 | 120.8 µs | 110.1 µs | **110.6 µs** | 67% |
+| batch 4 | 161.8 µs | 148.8 µs | **149.1 µs** | 77% |
+| batch 16 | 349.6 µs | 440.0 µs | **337.1 µs** | **82%** (191 GB/s) |
+| batch 32 | 735.2 µs | 1114.0 µs | **624.4 µs** | 79% |
+
+- **d4 is the best or tied at every batch and context**, so one version now covers all of them.
+- **Batch 32, context 128: 372.7 → 248.3 µs (1.5× over d1, 3.4× over d3).** Tensor cores remove the FP32 FLOP limit
+  and use 73 registers instead of 163, so more blocks fit on each SM. 129,000 tokens per second for this layer.
+- **Batch 16, context 1024: 82% of the DRAM roof**, the best of any decode configuration.
+- What is left at batch 32 and short contexts (46%): each step reads only 15 MB, so fixed costs (launch, the
+  last-block tails, attention with one block per head and sequence) weigh more.
 
 **A fourth impossible number.** Timed alone, the qkv matrix-vector product took 12.5 µs, which would be 283 GB/s, above
 the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a
