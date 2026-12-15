@@ -76,3 +76,23 @@ on the current one (through registers: sm_75 has no `cp.async`), needs one barri
 each warp a 64 × 32 tile, so it does 8 MMAs per 6 fragment loads instead of 4 per 4. Compile check: 183 registers, no
 spills, no stack, 29.7 KB shared memory, so 2 blocks per SM. A first version kept the prefetched tile in an `int4`
 array that the compiler moved to a 96-byte stack frame, which would have defeated the point; `__ldg` loads fixed it.
+
+## Inference decode: one token at a time ([`decode.cu`](decode.cu), `make gpu-decode`)
+
+Everything above is *prefill*: all 1024 tokens at once, big matmuls, limited by tensor-core FLOP/s. A chatbot spends
+most of its time in *decode*: one new token per sequence per step, reusing the keys and values of earlier tokens from
+a **KV cache** instead of recomputing them. Each step still reads all 14.2 MB of FP16 weights plus the sequence's
+cache (3 KB per earlier token) to do about 2 FLOPs per weight byte, so the roof that matters is DRAM bandwidth
+(232 GB/s measured), and the score is the percentage of that bandwidth a step achieves. Decoding B sequences together
+reads each weight once for all of them: that is why serving systems batch.
+
+| Version | Matrix × vectors | Attention |
+|---|---|---|
+| `d0_simple` | one thread per output column, whole K loop in the thread: 6 blocks for N = 768 on a 40-SM GPU | one block per (head, sequence) |
+| `d1_split` | split-K: 64 columns × 64 rows per block, FP32 `atomicAdd` of partial sums, small epilogue for bias / GELU / residual | flash-decoding: a head's keys split across blocks, each with its own softmax max and sum, merged exactly by a combine kernel |
+
+**Check.** From an empty cache, the 1024 golden tokens are decoded one at a time, and the output at every position
+must match the golden output of the full-sequence layer, which checks the cache as well as the kernels. Every timed
+configuration (batch 1, 4, 16, 32; context 128, 512, 1024) is checked against the golden row it produces.
+
+**Status:** compile-checked for sm_75 (no spills, no stack), waiting for its first GPU run.

@@ -121,7 +121,7 @@ versions: `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
 spec/layer.py           the layer: reference forward and backward, FLOP/byte per op, golden files
 L1_roofline/            measured CPU and GPU peaks, the GEMM ladder (naive → cuBLAS), roofline plots
 L2_perf/                the layer in C, v0_naive … v8_amx_attention, and the log of every step
-L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTorch
+L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTorch; decode.cu: KV-cache inference
 L3_allreduce/           ring all-reduce in MPI and CUDA
 L3b_data_parallel/      forward + backward in C, data-parallel training, overlap, ZeRO-1
 L4_compilers/           the layer in Triton, what torch.compile generates, Triton codegen check
@@ -142,6 +142,9 @@ results/                every measured number (JSON), plot and GPU run log, with
 ## Not done yet
 
 - **g4** (the reworked matmul): written and compile-checked, waiting for a GPU run.
+- **Inference decode** ([`L2_gpu/decode.cu`](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode)):
+  token-by-token generation with a KV cache, split-K and flash-decoding, scored against the DRAM roof. Written and
+  compile-checked, waiting for a GPU run (`make gpu-decode`).
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 
