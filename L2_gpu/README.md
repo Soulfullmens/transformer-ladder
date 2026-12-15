@@ -137,10 +137,26 @@ and every timed configuration matched its golden row.
   Next: CUDA Graphs to remove launch overhead, LayerNorm fused into the next matrix-vector product (as Triton t2 does),
   and the epilogue folded into the split-K kernel.
 
-**d2 and d3 (pending a GPU run).** Built to close the batch-1 gap above: 13 launches become 5 (d2), then 1 graph
-launch (d3). They compile for sm_75 with no spills; correctness and speed come from the next Colab run. Expected: the
-5 tiny kernels' share (about 40 µs of the 123) mostly disappears. The cost: each LayerNorm is recomputed by every
-block that needs it (cheap at batch 1, from L2; it grows with the batch).
+### d2 and d3: fewer launches for batch 1 (`results/T4_decode_run2_log.txt`)
+
+All four versions matched the golden output at all 1024 positions, and every timed configuration matched.
+
+| Context 1024 | d1_split | d2_fused (5 kernels) | d3_graph (1 graph launch) |
+|---|---|---|---|
+| batch 1 | 120.8 µs (62%) | 114.6 µs (65%) | **108.8 µs (69%)** |
+| batch 4 | 162.4 µs (71%) | 151.3 µs (76%) | **147.5 µs (78%)** |
+| batch 16 | **348.9 µs (80%)** | 428.9 µs (65%) | 427.2 µs (65%) |
+| batch 32 | **718.6 µs (69%)** | 1100.6 µs (45%) | 1103.7 µs (45%) |
+
+- **Batch 1: 120.8 → 108.8 µs, 10% faster** (69% of the DRAM roof). Fusion saved 6 µs, the graph another 6 µs.
+- **Less than hoped.** The tiny kernels cost about 25 µs timed alone, but only about 12 µs came back. Timed alone, a
+  kernel's time is mostly launch latency, and the GPU already overlaps part of that between back-to-back launches. The
+  remaining 34 µs to the 75 µs ideal is inside the big kernels: each split-K block reads only 8 KB of weights, which
+  is too little work to hide DRAM latency, and every op ends with a tail where few blocks are still running.
+- **Batch 16 and 32 got worse, as predicted.** Every block recomputes the LayerNorm statistics of all its rows: at
+  batch 32 that is 432 blocks each reading 98 KB of activations, about 40 MB of extra L2 traffic per op. The fix is
+  to compute the statistics once (in the previous op's last block) and pass them along. So the best version depends
+  on the batch: d3 for 1 to 4 sequences, d1 for 16 and more, which is how serving systems pick kernels too.
 
 **A fourth impossible number.** Timed alone, the qkv matrix-vector product took 12.5 µs, which would be 283 GB/s, above
 the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a

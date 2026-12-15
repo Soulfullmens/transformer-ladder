@@ -14,7 +14,7 @@ that every implementation is checked against, op by op.
 |---|---|---|---|---|---|
 | [CPU](L2_perf/LOG.md) | 4 cores, AVX-512 + AMX | 48.6 s | **10.4 ms** | 4,691× | FP32 version at 50% of the measured roof |
 | [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 33.4 ms | **1.70 ms** | 19.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
-| [Inference decode](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode) | Tesla T4, KV cache | 269 µs/token | **123 µs/token** | 2.2× (6× at batch 16) | **76% of the DRAM roof** at batch 16 |
+| [Inference decode](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode) | Tesla T4, KV cache | 267 µs/token | **109 µs/token** | 2.4× (6× at batch 16) | **80% of the DRAM roof** at batch 16 |
 | [All-reduce](L3_allreduce/README.md) | 4 MPI processes | naive reduce-to-root | ring | 2.5–3.5× | matches `MPI_Allreduce` |
 | [Data-parallel training](L3b_data_parallel/README.md) | 4 MPI processes | plain all-reduce, 80% | ZeRO-1, **88%** | | weak-scaling efficiency |
 | [Triton](L4_compilers/README.md) | Tesla T4 | | 30 ms, correct | | explains why: no tensor-core path on sm_75 |
@@ -147,9 +147,8 @@ results/                every measured number (JSON), plot and GPU run log, with
 
 ## Not done yet
 
-- **Decode at batch 32** falls to 28–64% of the roof (by context length); it needs tensor cores. For batch 1, d2 (5 fused kernels per
-  step instead of 13) and d3 (the step as one CUDA graph) are written to close the gap from 123 µs to the 75 µs
-  memory limit; GPU run pending.
+- **Decode at batch 32** falls to 28–64% of the roof (by context length); it needs tensor cores. Batch 1 is at 109 µs (d3:
+  5 fused kernels as one CUDA graph) against a 75 µs memory limit; the rest is inside the matrix-vector kernels.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 

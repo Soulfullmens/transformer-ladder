@@ -49,7 +49,7 @@ def main() -> None:
         ax.set_xlabel("batch (sequences decoded together)", color=INK2)
         ax.grid(True, color=GRID, lw=0.8)
         ax.set_axisbelow(True)
-        ax.legend(frameon=False, fontsize=8)
+        ax.legend(frameon=False, fontsize=8, loc="upper left" if ax is a1 else "lower left")
         ax.tick_params(colors=INK2, labelsize=8)
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
