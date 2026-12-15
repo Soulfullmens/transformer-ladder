@@ -26,16 +26,17 @@ versions (max abs error < 1e-3 for FP32, < 5e-2 for FP16) and times every op wit
 
 ![layer](../results/T4_layer.png)
 
-Ours are from run 2 (`results/T4_layer_run2_log.txt`), all four versions in one session; run 1 agreed within 2%.
-PyTorch is the faster of two sessions, because `torch.compile` varied up to 2× between them (FP16: 0.80 ms, then
-1.64 ms).
+Ours are from run 3 (`results/T4_layer_run3_log.txt`), all five versions in one session; earlier runs agreed within
+about 5%. PyTorch is the fastest of three sessions, because `torch.compile` varied up to 2× between them (FP16: 0.80,
+1.64 and 1.56 ms).
 
 | Version | Time | vs g0 | Notes |
 |---|---|---|---|
-| g0_fp32_simple | 31.5 ms | 1× | attention alone is 16.3 ms: writing and re-reading 48 MB of scores |
-| g1_fp32_fused | 5.91 ms | 5.3× | FlashAttention: attention 16.3 → 1.0 ms. Within 1.3× of PyTorch FP32 (4.48–4.73 ms) |
-| g2_fp16_tc | 2.11 ms | 15× | matmuls at 9–14 TFLOP/s on tensor cores; attention 0.92 ms (44%) |
-| **g3_fp16_flash2** | **1.78 ms** | **17.7×** | attention 0.92 → **0.55 ms** (1.7×). 2.2× slower than `torch.compile` FP16 at its best, 1.8× slower than eager FP16 in the same session |
+| g0_fp32_simple | 33.4 ms | 1× | attention alone is 17.3 ms: writing and re-reading 48 MB of scores |
+| g1_fp32_fused | 6.27 ms | 5.3× | FlashAttention: attention 17.3 → 1.06 ms. Within 1.4× of PyTorch FP32 (4.48–5.23 ms) |
+| g2_fp16_tc | 2.22 ms | 15× | matmuls at 9–14 TFLOP/s on tensor cores; attention 0.98 ms (44%) |
+| g3_fp16_flash2 | 1.83 ms | 18× | attention reworked: 0.98 → 0.56 ms |
+| **g4_fp16_gemm2** | **1.70 ms** | **19.7×** | matmuls reworked: 1.21 → 1.02 ms. 2.1× slower than `torch.compile` FP16 at its best (0.80 ms), 1.7× slower than eager FP16 in the same session (1.02 ms) |
 | torch eager / compile FP32 | 4.73 / 4.48 ms | | cuBLAS SGEMM |
 | torch eager / compile FP16 | 0.97 / 0.80 ms | | cuBLAS tensor cores + memory-efficient attention |
 | CPU best (L2 v8, 4 cores, AMX) | 10.4 ms | | |
@@ -71,11 +72,23 @@ same shapes at 26–28 TFLOP/s in the GEMM ladder (`results/T4_gemm.json`), so t
 kernel loads tiles with plain loads and one buffer, so loads and math do not overlap. Next on this rung: double
 buffering in the matmul, then a softmax done in the fragments.
 
-**g4: the matmul, waiting for its GPU run.** `gemm_wmma_db` overlaps loading the next k-tile with the tensor-core work
-on the current one (through registers: sm_75 has no `cp.async`), needs one barrier per k-step instead of two, and gives
-each warp a 64 × 32 tile, so it does 8 MMAs per 6 fragment loads instead of 4 per 4. Compile check: 183 registers, no
-spills, no stack, 29.7 KB shared memory, so 2 blocks per SM. A first version kept the prefetched tile in an `int4`
-array that the compiler moved to a 96-byte stack frame, which would have defeated the point; `__ldg` loads fixed it.
+**g4: what double buffering did.** `gemm_wmma_db` overlaps loading the next k-tile with the tensor-core work on the
+current one (through registers: sm_75 has no `cp.async`), needs one barrier per k-step instead of two, and gives each
+warp a 64 × 32 tile, so it does 8 MMAs per 6 fragment loads instead of 4 per 4. A first version kept the prefetched
+tile in an `int4` array that the compiler moved to a 96-byte stack frame, which would have defeated the point; `__ldg`
+loads fixed it before the run.
+
+| Matmul (T = 1024) | g3 | g4 | |
+|---|---|---|---|
+| qkv (N = 2304) | 0.270 ms, 13.4 TFLOP/s | **0.215 ms, 16.9** | 288 blocks |
+| fc1 (N = 3072) | 0.398 ms, 12.2 | **0.299 ms, 16.3** | 384 blocks |
+| fc2 (N = 768, K = 3072) | 0.399 ms, 12.1 | 0.363 ms, 13.3 | 48 blocks for 40 SMs |
+| attn_out (N = 768) | 0.143 ms, 8.5 | 0.145 ms, 8.3 | 48 blocks for 40 SMs |
+
+The wide matmuls gained 25–33%. The two with N = 768 barely moved: with 128 × 64 tiles they have only 48 blocks, so
+the second "wave" runs 8 blocks on 40 SMs. That is the next fix (split-K, or smaller tiles for narrow N). Attention,
+the same kernel as g3, measured 0.612 ms here against 0.562 ms in g3's slot of the same run: about 9% run-to-run
+variation on a power-capped T4, which is the noise floor for comparing single ops.
 
 ## Inference decode: one token at a time ([`decode.cu`](decode.cu), `make gpu-decode`)
 
@@ -95,4 +108,34 @@ reads each weight once for all of them: that is why serving systems batch.
 must match the golden output of the full-sequence layer, which checks the cache as well as the kernels. Every timed
 configuration (batch 1, 4, 16, 32; context 128, 512, 1024) is checked against the golden row it produces.
 
-**Status:** compile-checked for sm_75 (no spills, no stack), waiting for its first GPU run.
+### Results (Colab Tesla T4, `results/T4_decode_run1_log.txt`)
+
+Both versions matched the golden output at **all 1024 positions** decoded from an empty cache (max error 8e-4, FP16),
+and every timed configuration matched its golden row.
+
+![decode](../results/T4_decode.png)
+
+| Batch, context 1024 | d0_simple | d1_split | d1: % of DRAM roof |
+|---|---|---|---|
+| 1 | 269 µs | **123 µs** | 60% |
+| 4 | 660 µs | **164 µs** | 70% |
+| 16 | 2191 µs | **367 µs** | **76%** (176 GB/s) |
+| 32 | 3367 µs | 770 µs | 64% |
+
+- **Split-K and flash-decoding: 2.2× at batch 1, 6× at batch 16.** d0 gets *slower per byte* as the batch grows (each
+  thread loops over every sequence with only 6–24 blocks in flight); d1 keeps all 40 SMs busy.
+- **Batching is nearly free until the KV cache dominates.** At context 128, batch 16 costs 164 µs against 111 µs for
+  batch 1: 11× more tokens per second (97,700 vs 9,000 for this layer). At context 1024 each sequence brings its own
+  3 MB of cache, so the gain shrinks to 5.4×.
+- **Batch 32 falls off** (28% of the roof at context 128). The 32-sequence split-K kernel uses 40 KB of shared memory
+  and 161 registers per thread, so likely only one block fits per SM, and at 32 FLOPs per weight byte the FP32 CUDA
+  cores start to matter too. Serving systems switch to tensor-core matmuls at this size; so should we.
+- **Where batch 1 loses its last 40%.** The ideal step, 17.3 MB at 232 GB/s, is 75 µs; d1 takes 123. A step is 13
+  kernel launches, and the tiny ones (LayerNorm of one row: 12 µs, KV append: 7 µs) are mostly launch and latency.
+  Next: CUDA Graphs to remove launch overhead, LayerNorm fused into the next matrix-vector product (as Triton t2 does),
+  and the epilogue folded into the split-K kernel.
+
+**A fourth impossible number.** Timed alone, the qkv matrix-vector product took 12.5 µs, which would be 283 GB/s, above
+the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a
+loop measures the cache, not DRAM. The whole-step numbers stream 17–115 MB per step, far more than L2, and are the ones
+reported; the per-op times are kept in the JSON with that caveat.

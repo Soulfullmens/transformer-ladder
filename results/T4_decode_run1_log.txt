@@ -1,0 +1,37 @@
+# Colab Tesla T4, 2026-12-15, `make gpu-layer && make gpu-decode` at commit 4f75e2e. Decode part, pasted unedited.
+bin/decode_gpu data/golden_T1024.bin results/T4_decode.json
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+T=1024 d=768 H=12 F=3072; 14.2 MB of FP16 weights read every step; KV cache 3.1 KB per token
+d0_simple  decode of all 1024 positions from an empty cache: max_err 7.5e-04 (at position 202) OK
+d1_split   decode of all 1024 positions from an empty cache: max_err 8.1e-04 (at position 1) OK
+version    batch    ctx    step_us     tokens/s      GB/s   %DRAM roof  check
+d0_simple      1    128      253.6         3943      57.4          25%  OK (max_err 5.3e-04)
+d0_simple      1    512      260.1         3845      60.5          26%  OK (max_err 6.0e-04)
+d0_simple      1   1024      269.0         3718      64.3          28%  OK (max_err 5.6e-04)
+d0_simple      4    128      620.3         6449      25.4          11%  OK (max_err 5.3e-04)
+d0_simple      4    512      639.0         6260      32.0          14%  OK (max_err 6.0e-04)
+d0_simple      4   1024      659.5         6066      40.5          17%  OK (max_err 5.6e-04)
+d0_simple     16    128     2018.3         7928      10.1           4%  OK (max_err 5.3e-04)
+d0_simple     16    512     2091.0         7652      18.8           8%  OK (max_err 6.0e-04)
+d0_simple     16   1024     2191.4         7301      29.4          13%  OK (max_err 5.6e-04)
+d0_simple     32    128     2976.0        10753       9.0           4%  OK (max_err 5.3e-04)
+d0_simple     32    512     3133.4        10212      20.6           9%  OK (max_err 6.0e-04)
+d0_simple     32   1024     3366.6         9505      34.1          15%  OK (max_err 5.6e-04)
+d1_split       1    128      110.6         9042     131.6          57%  OK (max_err 5.5e-04)
+d1_split       1    512      117.4         8520     134.0          58%  OK (max_err 5.6e-04)
+d1_split       1   1024      123.4         8102     140.2          60%  OK (max_err 5.5e-04)
+d1_split       4    128      120.8        33104     130.2          56%  OK (max_err 5.5e-04)
+d1_split       4    512      139.3        28722     146.8          63%  OK (max_err 5.6e-04)
+d1_split       4   1024      164.0        24390     163.0          70%  OK (max_err 5.5e-04)
+d1_split      16    128      163.8        97656     124.8          54%  OK (max_err 5.5e-04)
+d1_split      16    512      247.8        64566     158.7          68%  OK (max_err 5.6e-04)
+d1_split      16   1024      366.5        43653     175.9          76%  OK (max_err 5.5e-04)
+d1_split      32    128      415.7        76970      64.3          28%  OK (max_err 5.5e-04)
+d1_split      32    512      549.1        58278     117.4          51%  OK (max_err 5.6e-04)
+d1_split      32   1024      770.0        41556     149.1          64%  OK (max_err 5.5e-04)
+per op, batch 1, context 1024 (us):
+  d0_simple  ln1 12.3 qkv 31.6 kv_append 7.4 attention 30.5 attn_out+res 30.8 ln2 12.4 fc1+gelu 45.9 fc2+res 143.2
+  d1_split   ln1 12.4 qkv 12.5 kv_append 6.8 attention 19.8 attn_out+res 10.2 ln2 11.6 fc1+gelu 26.3 fc2+res 26.6
+ALL OK
+# Note: per-op times are each op timed alone in a loop. qkv's 3.5 MB of weights then stay in the T4's 4 MB L2 cache
+# (12.5 us would be 283 GB/s, above the 232 GB/s DRAM roof). Whole-step times stream 17+ MB and are the real numbers.

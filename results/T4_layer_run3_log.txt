@@ -1,0 +1,9 @@
+# Colab Tesla T4, 2026-12-15, `make gpu-layer` at commit 4f75e2e (adds g4_fp16_gemm2). Every op of every version
+# correct at T = 128 (same errors as run 2); output correct at T = 1024. T = 1024 times below (ms).
+g0_fp32_simple     33.368   ln1 0.053 qkv 4.020 attention 17.326 attn_out+res 1.352 ln2 0.033 fc1+gelu 5.284 fc2+res 5.379
+g1_fp32_fused       6.265   ln1 0.041 qkv 1.149 attention 1.057 attn_out+res 0.522 ln2 0.036 fc1+gelu 1.437 fc2+res 2.019
+g2_fp16_tc          2.220   ln1 0.032 qkv 0.264 attention 0.975 attn_out+res 0.140 ln2 0.027 fc1+gelu 0.388 fc2+res 0.383
+g3_fp16_flash2      1.831   ln1 0.032 qkv 0.270 attention 0.562 attn_out+res 0.143 ln2 0.028 fc1+gelu 0.398 fc2+res 0.399
+g4_fp16_gemm2       1.698   ln1 0.033 qkv 0.215 attention 0.612 attn_out+res 0.145 ln2 0.029 fc1+gelu 0.299 fc2+res 0.363
+T = 128: g2 0.300, g3 0.280, g4 0.281 ms (g4's 128-row tiles leave only 6-24 blocks for 128 tokens)
+torch 2.14.1+cu130: eager fp32 5.229, compile fp32 4.924, eager fp16 1.023, compile fp16 1.561 ms (all OK)

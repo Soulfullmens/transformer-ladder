@@ -10,7 +10,8 @@
    "max_abs_err": 1.3e-06,
    "correct": true,
    "seconds_run1": 0.005209,
-   "seconds_run2": 0.00473
+   "seconds_run2": 0.00473,
+   "seconds_run3": 0.005229
   },
   {
    "version": "torch_compile_fp32",
@@ -19,7 +20,8 @@
    "max_abs_err": 1.4e-06,
    "correct": true,
    "seconds_run1": 0.004483,
-   "seconds_run2": 0.006381
+   "seconds_run2": 0.006381,
+   "seconds_run3": 0.004924
   },
   {
    "version": "torch_eager_fp16",
@@ -28,7 +30,8 @@
    "max_abs_err": 0.0064,
    "correct": true,
    "seconds_run1": 0.000968,
-   "seconds_run2": 0.000997
+   "seconds_run2": 0.000997,
+   "seconds_run3": 0.001023
   },
   {
    "version": "torch_compile_fp16",
@@ -37,8 +40,9 @@
    "max_abs_err": 0.0065,
    "correct": true,
    "seconds_run1": 0.0008020000000000001,
-   "seconds_run2": 0.001643
+   "seconds_run2": 0.001643,
+   "seconds_run3": 0.001561
   }
  ],
- "note": "two Colab sessions; 'seconds' is the faster of the two runs (torch.compile varied 2x between sessions)"
+ "note": "three Colab sessions; 'seconds' is the fastest of the three (torch.compile varied 2x between sessions)"
 }

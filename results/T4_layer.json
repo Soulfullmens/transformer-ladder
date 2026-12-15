@@ -5,74 +5,91 @@
  "H": 12,
  "F": 3072,
  "flops": 16189000000.0,
- "note": "Colab Tesla T4, run 2 (results/T4_layer_run2_log.txt), all four versions in one session; times from the printed ms (3 decimals)",
+ "note": "Colab Tesla T4, run 3 (results/T4_layer_run3_log.txt), all five versions in one session; times from the printed ms",
  "versions": [
   {
    "version": "g0_fp32_simple",
    "precision": "fp32",
    "note": "smem-tiled matmul + separate bias/GELU/residual passes; scores in DRAM",
-   "seconds": 0.031476,
+   "seconds": 0.033368,
    "max_abs_err": 3.7e-06,
    "correct": true,
    "ops": {
-    "ln1": 5.2e-05,
-    "qkv": 0.003744,
-    "attention": 0.01625,
-    "attn_out+res": 0.001272,
+    "ln1": 5.3e-05,
+    "qkv": 0.004019999999999999,
+    "attention": 0.017326,
+    "attn_out+res": 0.0013520000000000001,
     "ln2": 3.3e-05,
-    "fc1+gelu": 0.005002,
-    "fc2+res": 0.005048
+    "fc1+gelu": 0.005284,
+    "fc2+res": 0.005378999999999999
    }
   },
   {
    "version": "g1_fp32_fused",
    "precision": "fp32",
    "note": "register-tiled matmul with fused epilogue; FP32 FlashAttention",
-   "seconds": 0.005911,
+   "seconds": 0.006265,
    "max_abs_err": 3.9e-06,
    "correct": true,
    "ops": {
-    "ln1": 4e-05,
-    "qkv": 0.001086,
-    "attention": 0.001,
-    "attn_out+res": 0.00049,
-    "ln2": 3.5e-05,
-    "fc1+gelu": 0.001351,
-    "fc2+res": 0.0019
+    "ln1": 4.1e-05,
+    "qkv": 0.001149,
+    "attention": 0.001057,
+    "attn_out+res": 0.000522,
+    "ln2": 3.5999999999999994e-05,
+    "fc1+gelu": 0.0014370000000000001,
+    "fc2+res": 0.002019
    }
   },
   {
    "version": "g2_fp16_tc",
    "precision": "fp16",
    "note": "FP16 tensor cores for every matmul and inside FlashAttention",
-   "seconds": 0.002105,
+   "seconds": 0.00222,
    "max_abs_err": 0.00076,
    "correct": true,
    "ops": {
-    "ln1": 3.7e-05,
-    "qkv": 0.000249,
-    "attention": 0.000922,
-    "attn_out+res": 0.000134,
+    "ln1": 3.2e-05,
+    "qkv": 0.000264,
+    "attention": 0.000975,
+    "attn_out+res": 0.00014000000000000001,
     "ln2": 2.7e-05,
-    "fc1+gelu": 0.000373,
-    "fc2+res": 0.000364
+    "fc1+gelu": 0.000388,
+    "fc2+res": 0.000383
    }
   },
   {
    "version": "g3_fp16_flash2",
    "precision": "fp16",
    "note": "g2 + attention at 3 blocks/SM, O kept in tensor-core fragments, heavy tiles first",
-   "seconds": 0.001778,
+   "seconds": 0.001831,
    "max_abs_err": 0.00075,
    "correct": true,
    "ops": {
     "ln1": 3.2e-05,
-    "qkv": 0.000262,
-    "attention": 0.000547,
-    "attn_out+res": 0.000137,
-    "ln2": 2.7e-05,
-    "fc1+gelu": 0.000391,
-    "fc2+res": 0.000379
+    "qkv": 0.00027,
+    "attention": 0.0005620000000000001,
+    "attn_out+res": 0.00014299999999999998,
+    "ln2": 2.8e-05,
+    "fc1+gelu": 0.000398,
+    "fc2+res": 0.000399
+   }
+  },
+  {
+   "version": "g4_fp16_gemm2",
+   "precision": "fp16",
+   "note": "g3 + matmuls double-buffered with 64 x 32 warp tiles",
+   "seconds": 0.0016979999999999999,
+   "max_abs_err": 0.00075,
+   "correct": true,
+   "ops": {
+    "ln1": 3.3e-05,
+    "qkv": 0.000215,
+    "attention": 0.000612,
+    "attn_out+res": 0.000145,
+    "ln2": 2.9e-05,
+    "fc1+gelu": 0.000299,
+    "fc2+res": 0.000363
    }
   }
  ],
@@ -80,5 +97,11 @@
   "g0_fp32_simple": 0.031873,
   "g1_fp32_fused": 0.006033,
   "g2_fp16_tc": 0.002137
+ },
+ "run2_seconds": {
+  "g0_fp32_simple": 0.031476,
+  "g1_fp32_fused": 0.005911,
+  "g2_fp16_tc": 0.002105,
+  "g3_fp16_flash2": 0.001778
  }
 }

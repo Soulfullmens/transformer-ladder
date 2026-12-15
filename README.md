@@ -13,7 +13,8 @@ that every implementation is checked against, op by op.
 | Level | Hardware | Start | Best | Speed-up | Reference point |
 |---|---|---|---|---|---|
 | [CPU](L2_perf/LOG.md) | 4 cores, AVX-512 + AMX | 48.6 s | **10.4 ms** | 4,691× | FP32 version at 50% of the measured roof |
-| [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 31.5 ms | **1.78 ms** | 17.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
+| [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 33.4 ms | **1.70 ms** | 19.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
+| [Inference decode](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode) | Tesla T4, KV cache | 269 µs/token | **123 µs/token** | 2.2× (6× at batch 16) | **76% of the DRAM roof** at batch 16 |
 | [All-reduce](L3_allreduce/README.md) | 4 MPI processes | naive reduce-to-root | ring | 2.5–3.5× | matches `MPI_Allreduce` |
 | [Data-parallel training](L3b_data_parallel/README.md) | 4 MPI processes | plain all-reduce, 80% | ZeRO-1, **88%** | | weak-scaling efficiency |
 | [Triton](L4_compilers/README.md) | Tesla T4 | | 30 ms, correct | | explains why: no tensor-core path on sm_75 |
@@ -25,6 +26,8 @@ that every implementation is checked against, op by op.
 - **Kernel engineering on CPU and GPU.** Cache blocking, an AVX-512 microkernel, Intel AMX tiles, shared-memory and
   register tiling, WMMA tensor cores, fused epilogues (bias, GELU, residual inside the matmul), and FlashAttention
   written three times (C, CUDA FP32, CUDA tensor cores).
+- **LLM inference.** Token-by-token decode with a KV cache, split-K matrix-vector products and flash-decoding,
+  scored against memory bandwidth, the real limit of serving.
 - **Performance analysis, not just speed.** Measured roofs instead of spec-sheet peaks, a per-op roofline for every
   version, and a profile that says where the remaining time goes and why.
 - **Distributed training from first principles.** A backward pass checked by finite differences, a ring all-reduce,
@@ -32,7 +35,7 @@ that every implementation is checked against, op by op.
 - **Compilers.** What `torch.compile` actually generates for this layer, and an instruction-level check of what Triton
   emits for different GPU generations.
 
-## Three numbers that were wrong, and what they taught
+## Four numbers that were wrong, and what they taught
 
 Benchmarks lie quietly. Each of these was caught because the number was physically impossible, and each run is kept
 in `results/` as a log.
@@ -45,20 +48,23 @@ in `results/` as a log.
 3. **Triton at 1.3 TFLOP/s against cuBLAS at 24–32.** The kernels were correct. Compiling them for the T4 (sm_75) and
    for an A100-class GPU (sm_80) and counting instructions showed why: on sm_75, Triton emits **0** tensor-core
    instructions and falls back to plain FMAs. `torch.compile` on the same GPU avoids this by sending matmuls to cuBLAS.
+4. **A matrix-vector product at 283 GB/s on a GPU whose memory delivers 232.** Timed alone in a loop, its 3.5 MB of
+   weights stayed in the T4's 4 MB L2 cache. Only whole decode steps, which stream far more than L2 holds, are reported.
 
 ## Where the GPU time goes
 
-Version by version on the T4 (whole layer, T = 1024):
+Version by version on the T4 (whole layer, T = 1024, all from one Colab session):
 
 | Version | Time | What changed |
 |---|---|---|
-| g0, simple FP32 | 31.5 ms | attention writes and re-reads 48 MB of scores |
-| g1, fused FP32 | 5.91 ms | FlashAttention: attention 16.3 → 1.0 ms; bias/GELU/residual fused into the matmuls |
-| g2, FP16 tensor cores | 2.11 ms | every matmul and attention on tensor cores |
-| g3, attention reworked | **1.78 ms** | 3 attention blocks per SM instead of 1, output kept in tensor-core registers, heaviest tiles first: attention 0.92 → 0.55 ms |
-| g4, matmul reworked | *GPU run pending* | double-buffered loads, larger warp tiles |
+| g0, simple FP32 | 33.4 ms | attention writes and re-reads 48 MB of scores |
+| g1, fused FP32 | 6.27 ms | FlashAttention: attention 17.3 → 1.06 ms; bias/GELU/residual fused into the matmuls |
+| g2, FP16 tensor cores | 2.22 ms | every matmul and attention on tensor cores |
+| g3, attention reworked | 1.83 ms | 3 attention blocks per SM instead of 1, output kept in tensor-core registers, heaviest tiles first: attention 0.98 → 0.56 ms |
+| g4, matmul reworked | **1.70 ms** | double-buffered loads, larger warp tiles: wide matmuls 25–33% faster (qkv 16.9 TFLOP/s) |
 
-The remaining 2.2× gap to PyTorch is mostly the matmuls: ours run at 9–14 TFLOP/s, cuBLAS at 24–32 on the same shapes.
+The remaining 2.1× gap to PyTorch: our matmuls run at 8–17 TFLOP/s, cuBLAS at 24–32 on the same shapes, and the two
+narrow ones (N = 768) leave most SMs idle in their last wave.
 In the other direction, our kernels fuse GELU into the matmul, which `torch.compile` cannot do around a cuBLAS call.
 
 ![Every op on the T4 roofline](results/T4_layer_roofline.png)
@@ -141,10 +147,8 @@ results/                every measured number (JSON), plot and GPU run log, with
 
 ## Not done yet
 
-- **g4** (the reworked matmul): written and compile-checked, waiting for a GPU run.
-- **Inference decode** ([`L2_gpu/decode.cu`](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode)):
-  token-by-token generation with a KV cache, split-K and flash-decoding, scored against the DRAM roof. Written and
-  compile-checked, waiting for a GPU run (`make gpu-decode`).
+- **Decode at batch 32** drops to 64% of the roof; it needs tensor cores. Batch 1 needs CUDA Graphs and fewer
+  kernels to close the gap from 123 µs to the 75 µs memory limit.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 
