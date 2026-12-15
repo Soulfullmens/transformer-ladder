@@ -147,7 +147,7 @@ results/                every measured number (JSON), plot and GPU run log, with
 
 ## Not done yet
 
-- **Decode at batch 32** drops to 64% of the roof; it needs tensor cores. Batch 1 needs CUDA Graphs and fewer
+- **Decode at batch 32** falls to 28–64% of the roof (by context length); it needs tensor cores. Batch 1 needs CUDA Graphs and fewer
   kernels to close the gap from 123 µs to the 75 µs memory limit.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
