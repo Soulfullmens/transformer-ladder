@@ -15,7 +15,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-COLORS = {"d0_simple": "#9c9c9c", "d1_split": "#f47230", "d2_fused": "#3a7bd5", "d3_graph": "#2a9d5c"}
+COLORS = {
+    "d0_simple": "#9c9c9c",
+    "d1_split": "#f47230",
+    "d2_fused": "#3a7bd5",
+    "d3_graph": "#2a9d5c",
+    "d4_adaptive": "#8e44ad",
+}
 INK, INK2, GRID = "#191919", "#666666", "#e4e4e4"
 
 

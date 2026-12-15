@@ -105,6 +105,7 @@ reads each weight once for all of them: that is why serving systems batch.
 | `d1_split` | split-K: 64 columns × 64 rows per block, FP32 `atomicAdd` of partial sums, small epilogue for bias / GELU / residual | flash-decoding: a head's keys split across blocks, each with its own softmax max and sum, merged exactly by a combine kernel |
 | `d2_fused` | d1 in one kernel per op: LayerNorm computed inside the next matrix-vector product while it loads x; the block that finishes last for its 64 columns (a counter after `__threadfence`) adds bias / GELU / residual and writes the new k, v into the cache | the last attention block of each (head, sequence) does the combine: 5 kernels per step instead of 13 |
 | `d3_graph` | d2 captured once per batch size as a **CUDA graph** and replayed every step. The position lives in GPU memory, so the same graph serves every step, as in a real generation loop | |
+| `d4_adaptive` | d3 at batch 1 and 4. At batch 16 and 32: every matrix-vector product on **tensor cores** (the batch is the M side of a 16 × 16 WMMA tile), and LayerNorm statistics made **once** per step (a small kernel for x; for h, the attention-output op adds each row's sum and sum of squares as it writes h) instead of in every block | same as d3 |
 
 **Check.** From an empty cache, the 1024 golden tokens are decoded one at a time, and the output at every position
 must match the golden output of the full-sequence layer, which checks the cache as well as the kernels. Every timed
@@ -157,6 +158,11 @@ All four versions matched the golden output at all 1024 positions, and every tim
   batch 32 that is 432 blocks each reading 98 KB of activations, about 40 MB of extra L2 traffic per op. The fix is
   to compute the statistics once (in the previous op's last block) and pass them along. So the best version depends
   on the batch: d3 for 1 to 4 sequences, d1 for 16 and more, which is how serving systems pick kernels too.
+
+**d4 (pending a GPU run).** Built to fix both batch-16/32 problems above: no repeated LayerNorm work, and tensor
+cores where batch 32 hits the CUDA cores' FLOP limit (32 FLOPs per weight byte, the T4's FP32 ridge is 30). Compiles
+for sm_75 with no spills (73 registers, 13 KB shared memory at batch 32). The goal: d4 as fast as d3 at batch 1 and 4
+and at least as fast as d1 at batch 16 and 32, so one version is best everywhere.
 
 **A fourth impossible number.** Timed alone, the qkv matrix-vector product took 12.5 µs, which would be 283 GB/s, above
 the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a
