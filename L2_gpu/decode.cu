@@ -631,6 +631,7 @@ static void set_inputs(const Dev &D, const Golden &g, int B, int pos) {  // ever
         CK(cudaMemcpy(D.x + (size_t)b * D.d, g.x.data() + (size_t)pos * D.d, D.d * 4, cudaMemcpyHostToDevice));
 }
 
+#ifndef DECODE_LIBRARY  // gpt2.cu includes this file for its kernels
 int main(int argc, char **argv) {
     const char *golden = argc > 1 ? argv[1] : "data/golden_T1024.bin";
     const char *out_json = argc > 2 ? argv[2] : nullptr;
@@ -762,3 +763,4 @@ int main(int argc, char **argv) {
     }
     return all_ok ? 0 : 1;
 }
+#endif

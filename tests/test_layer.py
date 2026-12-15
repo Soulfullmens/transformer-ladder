@@ -172,3 +172,32 @@ def test_triton_layer_in_interpreter(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "L4_compilers/layer_triton.py"), str(golden)], env=env,
                        capture_output=True, text=True)
     assert r.returncode == 0 and "ALL OK" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("transformers") is None or importlib.util.find_spec("torch") is None,
+    reason="needs torch and transformers",
+)
+def test_gpt2_export_matches_hugging_face(tmp_path):
+    """gpt2_hf.py's weight file, run by gpt2_ref.py (a NumPy copy of gpt2.cu's computation), gives Hugging Face's
+    logits and greedy tokens, on a small random GPT-2 (no download)."""
+    import torch
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    sys.path.insert(0, str(ROOT / "L2_gpu"))
+    import gpt2_hf
+    import gpt2_ref
+
+    torch.manual_seed(0)
+    cfg = GPT2Config(n_layer=2, n_embd=128, n_head=2, n_positions=64, vocab_size=300, activation_function="gelu_new")
+    model = GPT2LMHeadModel(cfg).eval()
+    path = tmp_path / "tiny.bin"
+    gpt2_hf.export(model, path)
+    m = gpt2_ref.load(path)
+    prompt = [5, 77, 200, 3, 41]
+    new, first = gpt2_ref.generate(m, prompt, 12)
+    with torch.no_grad():
+        logits = model(torch.tensor([prompt])).logits[0, -1].numpy()
+        ref = model.generate(torch.tensor([prompt]), max_new_tokens=12, do_sample=False, pad_token_id=0)
+    assert np.abs(first - logits).max() < 1e-4 * np.abs(logits).max()
+    assert new == ref[0, len(prompt) :].tolist()

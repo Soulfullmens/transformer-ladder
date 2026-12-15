@@ -150,6 +150,8 @@ results/                every measured number (JSON), plot and GPU run log, with
 - **Decode:** Batch 1 is at 109 µs (d3:
   5 fused kernels as one CUDA graph) against a 75 µs memory limit; the rest is inside the matrix-vector kernels. Batch 32 at
   short contexts reaches only 46% (d4); fixed per-step costs dominate there.
+- **Real GPT-2 generating text** with these kernels (`L2_gpu/gpt2.cu`, `make gpu-gpt2`): written and checked on
+  the CPU; GPU run pending.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 

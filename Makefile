@@ -75,6 +75,15 @@ gpu-decode: golden | bin
 	bin/decode_gpu data/golden_T1024.bin $(R)/T4_decode.json
 	$(PY) L2_gpu/plot_decode.py
 
+# Real GPT-2 small (OpenAI's weights) writing text with decode.cu's kernels, against Hugging Face (needs a GPU)
+gpu-gpt2: bin
+	pip install -q transformers
+	$(PY) L2_gpu/gpt2_hf.py export data/gpt2.bin
+	$(PY) L2_gpu/gpt2_hf.py reference data/gpt2_prompt.bin --n 200
+	$(NVCC) -O3 -arch=$(ARCH) L2_gpu/gpt2.cu -o bin/gpt2
+	bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin $(R)/T4_gpt2_ours.json
+	$(PY) L2_gpu/gpt2_hf.py compare
+
 # Layer 4: the layer in Triton (needs a GPU; TRITON_INTERPRET=1 checks it on a CPU), and what torch.compile generates
 gpu-triton: golden
 	$(PY) spec/layer.py --golden --T 128 > /dev/null
@@ -86,4 +95,4 @@ gpu-triton: golden
 bin:
 	mkdir -p bin
 
-.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu gpu-layer gpu-decode gpu-triton
+.PHONY: golden cpu-peak l2 roofline mpi gradcheck dp gpu gpu-layer gpu-decode gpu-gpt2 gpu-triton

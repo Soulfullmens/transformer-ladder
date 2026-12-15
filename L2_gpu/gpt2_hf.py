@@ -1,0 +1,166 @@
+"""Real GPT-2 small, end to end: export its weights for gpt2.cu, run Hugging Face as the reference, compare.
+
+    python L2_gpu/gpt2_hf.py export    data/gpt2.bin                 # OpenAI's GPT-2 small weights, our layout
+    python L2_gpu/gpt2_hf.py reference data/gpt2_prompt.bin --n 200  # prompt tokens + HF greedy text and speed
+    bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin results/T4_gpt2_ours.json
+    python L2_gpu/gpt2_hf.py compare                                 # same tokens? same logits? tokens per second
+
+Weight file (little-endian): b"GPT2", int32 n_layer, d, n_head, d_ff, vocab, vocab_padded, n_ctx; then per layer the
+12 arrays of spec/layer.py's golden file in the same order (ln1 g/b, W_qkv [d, 3d], b_qkv, W_o, b_o, ln2 g/b, W_1,
+b_1, W_2, b_2: Hugging Face's Conv1D already stores x @ W layouts); then wte [vocab, d], wpe [n_ctx, d], ln_f g/b.
+All float32. GPT-2's c_attn output is [q | k | v], each split into heads of 64: the layout decode.cu uses.
+
+Prompt file: int32 prompt_len, n_new, then the prompt's token ids.
+"""
+
+import argparse
+import json
+import struct
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+PROMPT = (
+    "In a shocking finding, scientists discovered a herd of unicorns living in a remote, previously unexplored "
+    "valley, in the Andes Mountains. Even more surprising to the researchers was the fact that the unicorns spoke "
+    "perfect English."
+)
+LAYER_KEYS = [
+    "ln_1.weight", "ln_1.bias", "attn.c_attn.weight", "attn.c_attn.bias", "attn.c_proj.weight", "attn.c_proj.bias",
+    "ln_2.weight", "ln_2.bias", "mlp.c_fc.weight", "mlp.c_fc.bias", "mlp.c_proj.weight", "mlp.c_proj.bias",
+]  # fmt: skip
+
+
+def export(model, path: Path) -> None:
+    """Write a transformers GPT2LMHeadModel's weights in the layout gpt2.cu reads."""
+    c = model.config
+    sd = {k: v.detach().float().cpu().numpy() for k, v in model.transformer.state_dict().items()}
+    vpad = (c.vocab_size + 63) // 64 * 64  # the matrix-vector kernels work on 64-column tiles
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(b"GPT2")
+        f.write(struct.pack("<7i", c.n_layer, c.n_embd, c.n_head, 4 * c.n_embd, c.vocab_size, vpad, c.n_positions))
+        for i in range(c.n_layer):
+            for k in LAYER_KEYS:
+                f.write(np.ascontiguousarray(sd[f"h.{i}.{k}"], dtype="<f4").tobytes())
+        for k in ["wte.weight", "wpe.weight", "ln_f.weight", "ln_f.bias"]:
+            f.write(np.ascontiguousarray(sd[k], dtype="<f4").tobytes())
+    print(f"wrote {path} ({path.stat().st_size / 1e6:.0f} MB): {c.n_layer} layers, d={c.n_embd}, vocab {c.vocab_size}")
+
+
+def write_prompt(path: Path, ids: list[int], n_new: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack(f"<{2 + len(ids)}i", len(ids), n_new, *ids))
+
+
+def read_prompt(path: Path) -> tuple[list[int], int]:
+    raw = path.read_bytes()
+    plen, n_new = struct.unpack("<2i", raw[:8])
+    return list(struct.unpack(f"<{plen}i", raw[8 : 8 + 4 * plen])), n_new
+
+
+def hf_greedy(model, ids: list[int], n: int, device: str, reps: int = 3) -> tuple[list[int], float, np.ndarray]:
+    """Greedy generation with Hugging Face, the KV cache on. Returns new tokens, median seconds per new token (after
+    the prompt), and the logits at the last prompt position."""
+    import torch
+
+    x = torch.tensor([ids], device=device)
+    with torch.no_grad():
+        logits = model(x).logits[0, -1].float().cpu().numpy()
+        kw = dict(max_new_tokens=n, min_new_tokens=n, do_sample=False, pad_token_id=50256)
+        out = model.generate(x, **kw)  # warm-up
+        times = []
+        for _ in range(reps):
+            sync = torch.cuda.synchronize if device == "cuda" else (lambda: None)
+            sync()
+            t0 = time.perf_counter()
+            model.generate(x, max_new_tokens=1, min_new_tokens=1, do_sample=False, pad_token_id=50256)
+            sync()
+            t1 = time.perf_counter()
+            model.generate(x, **kw)
+            sync()
+            t2 = time.perf_counter()
+            times.append(((t2 - t1) - (t1 - t0)) / (n - 1))  # subtract the prompt and first token
+    return out[0, len(ids) :].tolist(), float(np.median(times)), logits
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["export", "reference", "compare"])
+    ap.add_argument("path", nargs="?")
+    ap.add_argument("--n", type=int, default=200, help="new tokens to generate")
+    ap.add_argument("--prompt", default=PROMPT)
+    a = ap.parse_args()
+    res = ROOT / "results"
+
+    if a.cmd == "compare":
+        return compare(res)
+
+    import torch
+    from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = GPT2LMHeadModel.from_pretrained("openai-community/gpt2").eval()
+    if a.cmd == "export":
+        return export(model, Path(a.path or ROOT / "data/gpt2.bin"))
+
+    tok = GPT2TokenizerFast.from_pretrained("openai-community/gpt2")
+    ids = tok(a.prompt)["input_ids"]
+    write_prompt(Path(a.path or ROOT / "data/gpt2_prompt.bin"), ids, a.n)
+    ref = {"prompt": a.prompt, "prompt_ids": ids, "device": torch.cuda.get_device_name() if device == "cuda" else "cpu"}
+    for name, dtype in [("hf_fp32", torch.float32), ("hf_fp16", torch.float16)]:
+        m = model.to(device=device, dtype=dtype)
+        new, sec, logits = hf_greedy(m, ids, a.n, device)
+        ref[name] = {"ids": new, "seconds_per_token": sec}
+        if name == "hf_fp32":
+            logits.astype("<f4").tofile(ROOT / "data/gpt2_ref_logits.bin")
+        print(f"{name}: {1 / sec:7.1f} tokens/s  ({sec * 1e3:.2f} ms per token, batch 1)")
+    res.mkdir(exist_ok=True)
+    (res / "T4_gpt2_hf.json").write_text(json.dumps(ref, indent=1))
+    print(f"wrote {res / 'T4_gpt2_hf.json'} and data/gpt2_ref_logits.bin; prompt: {len(ids)} tokens")
+
+
+def first_diff(a: list[int], b: list[int]) -> int:
+    return next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+
+
+def compare(res: Path) -> None:
+    from transformers import GPT2TokenizerFast
+
+    tok = GPT2TokenizerFast.from_pretrained("openai-community/gpt2")
+    ref = json.loads((res / "T4_gpt2_hf.json").read_text())
+    ours = json.loads((res / "T4_gpt2_ours.json").read_text())
+    ref_logits = np.fromfile(ROOT / "data/gpt2_ref_logits.bin", dtype="<f4")
+    our_logits = np.fromfile(ROOT / "data/gpt2_our_logits.bin", dtype="<f4")[: len(ref_logits)]
+    err = float(np.abs(our_logits - ref_logits).max() / np.abs(ref_logits).max())
+    top5 = lambda v: list(np.argsort(-v)[:5])  # noqa: E731
+    print(f"logits at the last prompt position vs HF FP32: max |diff| / max |logit| = {err:.1e}; "
+          f"top-5 tokens {'identical' if top5(our_logits) == top5(ref_logits) else 'DIFFER'}")  # fmt: skip
+    n = len(ours["ids"])
+    summary = {"prompt": ref["prompt"], "new_tokens": n, "logits_rel_err_vs_fp32": err, "versions": {}}
+    for name in ["hf_fp32", "hf_fp16"]:
+        same = first_diff(ours["ids"], ref[name]["ids"])
+        print(f"our tokens equal {name}'s for the first {same} of {n}")
+        summary["versions"][name] = {"tokens_per_s": 1 / ref[name]["seconds_per_token"], "same_tokens_as_ours": same}
+    summary["versions"]["ours_cuda_graph"] = {"tokens_per_s": 1 / ours["seconds_per_token"]}
+    print("\nbatch-1 generation speed (after the prompt):")
+    for name, v in summary["versions"].items():
+        print(f"  {name:16s} {v['tokens_per_s']:8.1f} tokens/s")
+    bw = ours["bytes_per_token"] / ours["seconds_per_token"]
+    print(f"  ours reads {ours['bytes_per_token'] / 1e6:.0f} MB per token: {bw / 1e9:.0f} GB/s")
+    print("\n--- prompt ---\n" + ref["prompt"])
+    print("--- ours (CUDA, FP16) ---\n" + tok.decode(ours["ids"]))
+    same = summary["versions"]["hf_fp32"]["same_tokens_as_ours"]
+    if same < n:
+        print(f"--- Hugging Face FP32, from token {same}, where the two first differ ---")
+        print(tok.decode(ref["hf_fp32"]["ids"][same:]))
+    summary["text_ours"] = tok.decode(ours["ids"])
+    summary["text_hf_fp32"] = tok.decode(ref["hf_fp32"]["ids"])
+    (res / "T4_gpt2.json").write_text(json.dumps(summary, indent=1))
+    print(f"\nwrote {res / 'T4_gpt2.json'}")
+
+
+if __name__ == "__main__":
+    main()

@@ -181,3 +181,23 @@ All five versions matched the golden output at all 1024 positions, and every tim
 the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a
 loop measures the cache, not DRAM. The whole-step numbers stream 17–115 MB per step, far more than L2, and are the ones
 reported; the per-op times are kept in the JSON with that caveat.
+
+## Real GPT-2 writing text ([`gpt2.cu`](gpt2.cu), `make gpu-gpt2`)
+
+The decode kernels above, run as a whole model: GPT-2 small (124M parameters) with OpenAI's trained weights, from a
+prompt to 200 new tokens of text.
+
+- **Export** ([`gpt2_hf.py`](gpt2_hf.py)): Hugging Face's weights written in this repo's layout. GPT-2's `Conv1D` layers
+  already store `x @ W`, and its qkv output is `[q | k | v]` split into heads of 64, the layout `decode.cu` uses.
+- **One step, all on the GPU, one CUDA graph:** the embedding (`wte[token] + wpe[pos]`), 12 × the batch-1 block
+  (d2: 5 kernels each), the final LayerNorm and the logits against the tied embedding (the same split-K kernel over
+  50,304 columns), and an argmax that writes the next token and advances the position. Token and position live in GPU
+  memory, so the CPU only replays the graph: no copy or synchronisation between tokens.
+- **Checks:** the weight layout is tested without a GPU: [`gpt2_ref.py`](gpt2_ref.py), a NumPy copy of the CUDA
+  computation, reproduces Hugging Face's logits and greedy tokens on a small random GPT-2 (`pytest -k gpt2`). On the
+  GPU, the logits at the last prompt position are compared with Hugging Face in FP32, and the generated tokens with
+  Hugging Face's greedy output (FP16 weights can make the two part ways after many tokens).
+- **Score:** tokens per second at batch 1 against Hugging Face (FP32 and FP16, KV cache on), and the fraction of the
+  memory roof: a token reads 247 MB of FP16 weights, so the T4's 232 GB/s allows at most about 940 tokens per second.
+
+Status: written and checked on the CPU; GPU run pending.
