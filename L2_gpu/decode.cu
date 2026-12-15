@@ -14,6 +14,10 @@
 //   d1_split   split-K: each block does 64 columns x 64 rows of K, partial sums meet in FP32 with atomicAdd, and a
 //              small epilogue adds bias / GELU / residual. Flash-decoding: each head's keys are split across blocks,
 //              each block keeps its own softmax max and sum, and a combine kernel merges them exactly.
+//   d2_fused   d1 in 5 kernels instead of 13: LayerNorm folded into the next matrix-vector product, the epilogue and
+//              the KV append done by the last block of each column tile, the combine by the last attention block.
+//   d3_graph   d2 captured as a CUDA graph and replayed: one launch per step. Position in device memory, so the same
+//              graph serves every step, as in a real generation loop.
 //
 // Check: starting from an empty cache, tokens 0 .. T-1 of the golden input are decoded one at a time (B = 1). The
 // output at every position must match the golden output of the full-sequence layer, so the cache is checked too.
@@ -22,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -135,6 +140,96 @@ __global__ void epilogue(float *Y, const float *bias, int act, const float *res,
     put(&out[i], v);
 }
 
+// d2: gemv_splitk with the rest of the op folded in, so a whole op is ONE kernel:
+//  - LN: the input is the FP32 residual stream; each block computes the LayerNorm statistics of its rows (one warp per
+//    row, from L2) and normalises its 64-row slice of x while loading it. No LayerNorm kernel, no normalised copy.
+//  - The block that finishes LAST for its 64 columns (a counter per column tile, after a __threadfence) applies bias,
+//    GELU and the residual, writes the output, and resets the accumulator and the counter. No epilogue kernel.
+//  - OUT_QKV: that last block also writes the new token's k and v into the KV cache at the position in device memory.
+enum { OUT_HALF, OUT_FLOAT, OUT_QKV };
+template <int NB, bool LN, int OUT>
+__global__ void __launch_bounds__(128) gemv_fused(const float *xf, const float *lng, const float *lnb, const half *xh,
+                                                  const half *W, float *Y, int *cnt, int K, int N, const float *bias,
+                                                  int act, const float *res, void *out, half *Kc, half *Vc,
+                                                  const int *dpos, int d, int H) {
+    __shared__ __align__(16) float xs[NB][KS];
+    __shared__ float red[4][NB][64];
+    __shared__ float st[NB][2];
+    __shared__ int last;
+    int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+    int n0 = blockIdx.x * 64, k0 = blockIdx.y * KS;
+    if (LN) {
+        for (int b = warp; b < NB; b += 4) {
+            const float *r = xf + (size_t)b * K;
+            float s = 0;
+            for (int j = lane; j < K; j += 32) s += r[j];
+            float mu = warp_sum(s) / K, v = 0;
+            for (int j = lane; j < K; j += 32) v += (r[j] - mu) * (r[j] - mu);
+            float rs = rsqrtf(warp_sum(v) / K + 1e-5f);
+            if (lane == 0) st[b][0] = mu, st[b][1] = rs;
+        }
+        __syncthreads();
+        for (int i = tid; i < NB * KS; i += 128) {
+            int b = i / KS, k = k0 + i % KS;
+            xs[b][i % KS] = (xf[(size_t)b * K + k] - st[b][0]) * st[b][1] * lng[k] + lnb[k];
+        }
+    } else {
+        for (int i = tid; i < NB * KS; i += 128)
+            xs[i / KS][i % KS] = __half2float(xh[(size_t)(i / KS) * K + k0 + i % KS]);
+    }
+    __syncthreads();
+    float a0[NB], a1[NB];
+#pragma unroll
+    for (int b = 0; b < NB; b++) a0[b] = a1[b] = 0;
+    const unsigned *Wp = reinterpret_cast<const unsigned *>(W + (size_t)k0 * N + n0) + lane;
+    int ld = N / 2;
+#pragma unroll
+    for (int r = 0; r < KS / 4; r += 4) {
+        int kk = warp * (KS / 4) + r;
+        float2 w0 = h2f(__ldg(Wp + (size_t)(kk + 0) * ld)), w1 = h2f(__ldg(Wp + (size_t)(kk + 1) * ld));
+        float2 w2 = h2f(__ldg(Wp + (size_t)(kk + 2) * ld)), w3 = h2f(__ldg(Wp + (size_t)(kk + 3) * ld));
+#pragma unroll
+        for (int b = 0; b < NB; b++) {
+            float4 xv = *reinterpret_cast<const float4 *>(&xs[b][kk]);
+            a0[b] += xv.x * w0.x + xv.y * w1.x + xv.z * w2.x + xv.w * w3.x;
+            a1[b] += xv.x * w0.y + xv.y * w1.y + xv.z * w2.y + xv.w * w3.y;
+        }
+    }
+#pragma unroll
+    for (int b = 0; b < NB; b++) red[warp][b][2 * lane] = a0[b], red[warp][b][2 * lane + 1] = a1[b];
+    __syncthreads();
+    for (int i = tid; i < NB * 64; i += 128) {
+        int b = i / 64, c = i % 64;
+        atomicAdd(&Y[(size_t)b * N + n0 + c], red[0][b][c] + red[1][b][c] + red[2][b][c] + red[3][b][c]);
+    }
+    __threadfence();
+    __syncthreads();
+    if (tid == 0) last = atomicAdd(&cnt[blockIdx.x], 1) == (int)gridDim.y - 1;
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    int pos = OUT == OUT_QKV ? *dpos : 0;
+    for (int i = tid; i < NB * 64; i += 128) {
+        int b = i / 64, n = n0 + i % 64;
+        size_t idx = (size_t)b * N + n;
+        float v = atomicExch(&Y[idx], 0.0f) + bias[n];  // read the full sum from L2 and leave a zero behind
+        if (act == ACT_GELU) v = gelu(v);
+        if (res) v += res[idx];
+        if (OUT == OUT_FLOAT) {
+            reinterpret_cast<float *>(out)[idx] = v;
+        } else {
+            half hv = __float2half(v);
+            reinterpret_cast<half *>(out)[idx] = hv;
+            if (OUT == OUT_QKV && n >= d) {
+                int c = n % d;
+                half *C = n < 2 * d ? Kc : Vc;
+                C[(((size_t)b * H + c / DH) * LMAX + pos) * DH + c % DH] = hv;
+            }
+        }
+    }
+    if (tid == 0) cnt[blockIdx.x] = 0;
+}
+
 // ------------------------------------------------------------------------------------------------ KV cache, attention
 // Cache layout: [sequence][head][position][64] FP16, separately for K and V. The new token's k and v go to `pos`.
 __global__ void append_kv(const half *qkvn, half *Kc, half *Vc, int d, int H, int pos) {
@@ -150,8 +245,8 @@ __global__ void append_kv(const half *qkvn, half *Kc, half *Vc, int d, int H, in
 // Scores: one thread per key, reading its 128-byte key row with 8 vector loads (neighbouring threads, neighbouring
 // rows). Softmax max and sum over the block. Then P V with one thread per output dim, two groups of keys. It writes
 // its unnormalised output with its own max m and sum l; attn_combine rescales and adds the S partial results.
-__global__ void __launch_bounds__(128) attn_decode(const half *qkvn, const half *Kc, const half *Vc, float *pm,
-                                                   float *pl, float *po, int d, int H, int n, int S) {
+__device__ __forceinline__ void attn_partial(const half *qkvn, const half *Kc, const half *Vc, float *pm, float *pl,
+                                             float *po, int d, int H, int n, int S) {
     __shared__ float q[DH], sc[LMAX], red[4], og[2][DH];
     int h = blockIdx.x, b = blockIdx.y, s = blockIdx.z, tid = threadIdx.x, w = tid / 32, lane = tid % 32;
     int chunk = (n + S - 1) / S, j0 = s * chunk, j1 = min(n, j0 + chunk);
@@ -201,6 +296,51 @@ __global__ void __launch_bounds__(128) attn_decode(const half *qkvn, const half 
     }
 }
 
+__global__ void __launch_bounds__(128) attn_decode(const half *qkvn, const half *Kc, const half *Vc, float *pm,
+                                                   float *pl, float *po, int d, int H, int n, int S) {
+    attn_partial(qkvn, Kc, Vc, pm, pl, po, d, H, n, S);
+}
+
+// Read another block's result through L2, never a stale L1 line (volatile load).
+__device__ __forceinline__ float ld_l2(const float *p) { return *reinterpret_cast<const volatile float *>(p); }
+
+// Merge the S partial results of one (head, sequence): exact, using each part's max m and sum l.
+__device__ __forceinline__ float combine_dim(const float *pm, const float *pl, const float *po, size_t i0, int S,
+                                            int c) {
+    float M = -INFINITY, L = 0, O = 0;
+    for (int s = 0; s < S; s++)
+        if (ld_l2(pl + i0 + s) > 0) M = fmaxf(M, ld_l2(pm + i0 + s));
+    for (int s = 0; s < S; s++) {
+        float ls = ld_l2(pl + i0 + s);
+        if (ls > 0) {
+            float e = __expf(ld_l2(pm + i0 + s) - M);
+            L += ls * e;
+            O += ld_l2(po + (i0 + s) * DH + c) * e;
+        }
+    }
+    return O / L;
+}
+
+// d2: the same partials, and the LAST block of each (head, sequence) to finish merges them, so no second kernel.
+// The position comes from device memory, so one captured CUDA graph serves every step. S is fixed for the maximum
+// context; blocks whose chunk is empty still report in.
+__global__ void __launch_bounds__(128) attn_fused(const half *qkvn, const half *Kc, const half *Vc, float *pm, float *pl,
+                                                  float *po, int *cnt, half *out, int d, int H, const int *dpos,
+                                                  int S) {
+    __shared__ int last;
+    int h = blockIdx.x, b = blockIdx.y, tid = threadIdx.x;
+    attn_partial(qkvn, Kc, Vc, pm, pl, po, d, H, *dpos + 1, S);
+    __threadfence();  // our partial result is visible device-wide before we count ourselves in
+    __syncthreads();
+    if (tid == 0) last = atomicAdd(&cnt[b * H + h], 1) == S - 1;
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    if (tid < DH)
+        out[(size_t)b * d + h * DH + tid] = __float2half(combine_dim(pm, pl, po, ((size_t)b * H + h) * S, S, tid));
+    if (tid == 0) cnt[b * H + h] = 0;  // ready for the next step
+}
+
 __global__ void attn_combine(const float *pm, const float *pl, const float *po, half *out, int d, int H, int S) {
     int h = blockIdx.x, b = blockIdx.y, c = threadIdx.x;
     size_t i0 = ((size_t)b * H + h) * S;
@@ -242,11 +382,13 @@ struct Dev {
     float *x, *h, *y, *Y;                // x, h, y: [BMAX][d]; Y: split-K accumulator [BMAX][F]
     half *a1, *qkvn, *att, *a2, *m;      // activations
     float *pm, *pl, *po;                 // flash-decoding partials
+    int *cnt, *acnt, *dpos;              // d2: per-tile arrival counters, and the position in device memory
 };
 
+enum { K_SIMPLE, K_SPLIT, K_FUSED, K_GRAPH };
 struct Version {
     const char *name, *note;
-    bool split;
+    int kind;
 };
 
 template <int NB>
@@ -300,8 +442,64 @@ static void run_op(const Dev &D, bool split, int op, int B, int pos) {
     }
 }
 
-static void step(const Dev &D, bool split, int B, int pos) {
-    for (int op = 0; op < NOP; op++) run_op(D, split, op, B, pos);
+// d2: five kernels per step. Position and inputs are read from device memory (set_pos, set_inputs).
+template <int NB>
+static void step_fused(const Dev &D, cudaStream_t st) {
+    int d = D.d, H = D.H, F = D.F, S = splits_for(D, true, NB, LMAX);
+    const float *nf = nullptr;
+    const half *nh = nullptr;
+    gemv_fused<NB, true, OUT_QKV><<<dim3(3 * d / 64, d / KS), 128, 0, st>>>(
+        D.x, D.w[W_LN1_G], D.w[W_LN1_B], nh, D.wh[W_QKV], D.Y, D.cnt, d, 3 * d, D.w[W_BQKV], ACT_NONE, nf, D.qkvn, D.Kc,
+        D.Vc, D.dpos, d, H);
+    attn_fused<<<dim3(H, NB, S), 128, 0, st>>>(D.qkvn, D.Kc, D.Vc, D.pm, D.pl, D.po, D.acnt, D.att, d, H, D.dpos, S);
+    gemv_fused<NB, false, OUT_FLOAT><<<dim3(d / 64, d / KS), 128, 0, st>>>(
+        nf, nf, nf, D.att, D.wh[W_O], D.Y, D.cnt, d, d, D.w[W_BO], ACT_NONE, D.x, D.h, nullptr, nullptr, D.dpos, d, H);
+    gemv_fused<NB, true, OUT_HALF><<<dim3(F / 64, d / KS), 128, 0, st>>>(
+        D.h, D.w[W_LN2_G], D.w[W_LN2_B], nh, D.wh[W_1], D.Y, D.cnt, d, F, D.w[W_B1], ACT_GELU, nf, D.m, nullptr, nullptr,
+        D.dpos, d, H);
+    gemv_fused<NB, false, OUT_FLOAT><<<dim3(d / 64, F / KS), 128, 0, st>>>(
+        nf, nf, nf, D.m, D.wh[W_2], D.Y, D.cnt, F, d, D.w[W_B2], ACT_NONE, D.h, D.y, nullptr, nullptr, D.dpos, d, H);
+}
+
+static void step_fused(const Dev &D, int B, cudaStream_t st) {
+    switch (B) {
+    case 1: step_fused<1>(D, st); break;
+    case 4: step_fused<4>(D, st); break;
+    case 16: step_fused<16>(D, st); break;
+    case 32: step_fused<32>(D, st); break;
+    default: fprintf(stderr, "batch %d not compiled in\n", B); exit(1);
+    }
+}
+
+// d3: the five kernels of d2, captured once per batch size as a CUDA graph and replayed every step: one launch from
+// the CPU instead of five, and the GPU gets the whole step's work up front.
+static cudaGraphExec_t graph_for(const Dev &D, int B) {
+    static std::map<int, cudaGraphExec_t> graphs;
+    auto it = graphs.find(B);
+    if (it != graphs.end()) return it->second;
+    cudaStream_t cs;
+    CK(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking));
+    cudaGraph_t gr;
+    CK(cudaStreamBeginCapture(cs, cudaStreamCaptureModeGlobal));
+    step_fused(D, B, cs);
+    CK(cudaStreamEndCapture(cs, &gr));
+    cudaGraphExec_t ex;
+    CK(cudaGraphInstantiate(&ex, gr, 0ULL));
+    CK(cudaGraphDestroy(gr));
+    CK(cudaStreamDestroy(cs));
+    return graphs[B] = ex;
+}
+
+static void set_pos(const Dev &D, int pos) { CK(cudaMemcpy(D.dpos, &pos, sizeof pos, cudaMemcpyHostToDevice)); }
+
+// One decode step. d2 and d3 take the position from device memory: call set_pos first.
+static void step(const Dev &D, int kind, int B, int pos) {
+    if (kind == K_FUSED) return step_fused(D, B, 0);
+    if (kind == K_GRAPH) {
+        CK(cudaGraphLaunch(graph_for(D, B), 0));
+        return;
+    }
+    for (int op = 0; op < NOP; op++) run_op(D, kind == K_SPLIT, op, B, pos);
 }
 
 // Max |gpu - golden| over B output rows, all of which should equal golden row `pos`.
@@ -347,14 +545,17 @@ int main(int argc, char **argv) {
     D.a2 = dalloc<half>(BMAX * d), D.m = dalloc<half>((size_t)BMAX * F);
     size_t parts = (size_t)BMAX * H * (LMAX / 32);
     D.pm = dalloc<float>(parts), D.pl = dalloc<float>(parts), D.po = dalloc<float>(parts * DH);
+    D.cnt = dalloc<int>(64), D.acnt = dalloc<int>(BMAX * H), D.dpos = dalloc<int>(1);
     CK(cudaDeviceSynchronize());
 
     const double wbytes = 2.0 * ((double)3 * d * d + (double)d * d + 2.0 * d * F);  // FP16 weights read per step
     printf("T=%d d=%d H=%d F=%d; %.1f MB of FP16 weights read every step; KV cache %.1f KB per token\n", T, d, H, F,
            wbytes / 1e6, 2.0 * 2 * d / 1e3);
     std::vector<Version> versions = {
-        {"d0_simple", "one thread per output column; one attention block per (head, sequence)", false},
-        {"d1_split", "split-K matrix-vector products; flash-decoding attention", true},
+        {"d0_simple", "one thread per output column; one attention block per (head, sequence)", K_SIMPLE},
+        {"d1_split", "split-K matrix-vector products; flash-decoding attention", K_SPLIT},
+        {"d2_fused", "d1 in 5 kernels: LayerNorm, epilogue, KV append and combine folded in", K_FUSED},
+        {"d3_graph", "d2 captured once as a CUDA graph and replayed every step", K_GRAPH},
     };
 
     // 1. Decode the golden sequence token by token from an empty cache; every position must match the full layer.
@@ -364,7 +565,8 @@ int main(int argc, char **argv) {
         int worst_t = 0;
         for (int t = 0; t < T; t++) {
             set_inputs(D, g, 1, t);
-            step(D, v.split, 1, t);
+            set_pos(D, t);
+            step(D, v.kind, 1, t);
             double e = check_rows(D, g, 1, t);
             if (e > worst) worst = e, worst_t = t;
         }
@@ -393,15 +595,17 @@ int main(int argc, char **argv) {
         for (int B : batches)
             for (int pos : positions) {
                 set_inputs(D, g, B, pos);
-                step(D, v.split, B, pos);
+                set_pos(D, pos);
+                step(D, v.kind, B, pos);
                 CK(cudaDeviceSynchronize());
                 double err = check_rows(D, g, B, pos);
                 bool ok = err < 5e-2;
                 all_ok &= ok;
-                double t = time_median([&] { step(D, v.split, B, pos); }, 30, 5);
-                double ops[NOP];
-                for (int op = 0; op < NOP; op++)
-                    ops[op] = time_median([&] { run_op(D, v.split, op, B, pos); }, 30, 5);
+                double t = time_median([&] { step(D, v.kind, B, pos); }, 30, 5);
+                double ops[NOP] = {};
+                bool per_op = v.kind <= K_SPLIT;  // d2 and d3 have no separate ops left to time
+                for (int op = 0; per_op && op < NOP; op++)
+                    ops[op] = time_median([&] { run_op(D, v.kind == K_SPLIT, op, B, pos); }, 30, 5);
                 double bytes = wbytes + (double)B * (pos + 1) * 2 * d * 2;  // weights + every cached key and value
                 printf("%-10s %5d %6d %10.1f %12.0f %9.1f %11.0f%%  %s (max_err %.1e)\n", v.name, B, pos + 1, t * 1e6,
                        B / t, bytes / t / 1e9, 100 * bytes / t / 232e9, ok ? "OK" : "WRONG", err);
@@ -411,7 +615,7 @@ int main(int argc, char **argv) {
                          " \"max_abs_err\": %.3g, \"correct\": %s, \"ops\": {",
                          first ? "" : ",\n", v.name, B, pos + 1, t, bytes, err, ok ? "true" : "false");
                 js += buf;
-                for (int op = 0; op < NOP; op++) {
+                for (int op = 0; per_op && op < NOP; op++) {
                     snprintf(buf, sizeof buf, "%s\"%s\": %.4g", op ? ", " : "", OP_NAMES[op], ops[op]);
                     js += buf;
                 }
@@ -425,11 +629,12 @@ int main(int argc, char **argv) {
     // Per-op breakdown of the configuration a chatbot serving one user sees.
     printf("per op, batch 1, context %d (us):", positions.back() + 1);
     for (auto &v : versions) {
+        if (v.kind > K_SPLIT) continue;
         set_inputs(D, g, 1, positions.back());
         printf("\n  %-10s", v.name);
         for (int op = 0; op < NOP; op++)
             printf(" %s %.1f", OP_NAMES[op],
-                   1e6 * time_median([&] { run_op(D, v.split, op, 1, positions.back()); }, 30, 5));
+                   1e6 * time_median([&] { run_op(D, v.kind == K_SPLIT, op, 1, positions.back()); }, 30, 5));
     }
     printf("\n%s\n", all_ok ? "ALL OK" : "SOMETHING IS WRONG (see above)");
     if (out_json) {

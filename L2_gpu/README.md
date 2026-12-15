@@ -103,6 +103,8 @@ reads each weight once for all of them: that is why serving systems batch.
 |---|---|---|
 | `d0_simple` | one thread per output column, whole K loop in the thread: 6 blocks for N = 768 on a 40-SM GPU | one block per (head, sequence) |
 | `d1_split` | split-K: 64 columns × 64 rows per block, FP32 `atomicAdd` of partial sums, small epilogue for bias / GELU / residual | flash-decoding: a head's keys split across blocks, each with its own softmax max and sum, merged exactly by a combine kernel |
+| `d2_fused` | d1 in one kernel per op: LayerNorm computed inside the next matrix-vector product while it loads x; the block that finishes last for its 64 columns (a counter after `__threadfence`) adds bias / GELU / residual and writes the new k, v into the cache | the last attention block of each (head, sequence) does the combine: 5 kernels per step instead of 13 |
+| `d3_graph` | d2 captured once per batch size as a **CUDA graph** and replayed every step. The position lives in GPU memory, so the same graph serves every step, as in a real generation loop | |
 
 **Check.** From an empty cache, the 1024 golden tokens are decoded one at a time, and the output at every position
 must match the golden output of the full-sequence layer, which checks the cache as well as the kernels. Every timed
@@ -134,6 +136,11 @@ and every timed configuration matched its golden row.
   kernel launches, and the tiny ones (LayerNorm of one row: 12 µs, KV append: 7 µs) are mostly launch and latency.
   Next: CUDA Graphs to remove launch overhead, LayerNorm fused into the next matrix-vector product (as Triton t2 does),
   and the epilogue folded into the split-K kernel.
+
+**d2 and d3 (pending a GPU run).** Built to close the batch-1 gap above: 13 launches become 5 (d2), then 1 graph
+launch (d3). They compile for sm_75 with no spills; correctness and speed come from the next Colab run. Expected: the
+5 tiny kernels' share (about 40 µs of the 123) mostly disappears. The cost: each LayerNorm is recomputed by every
+block that needs it (cheap at batch 1, from L2; it grows with the batch).
 
 **A fourth impossible number.** Timed alone, the qkv matrix-vector product took 12.5 µs, which would be 283 GB/s, above
 the 232 GB/s the T4's memory can deliver. Its 3.5 MB of weights fit in the T4's 4 MB L2 cache, so timing it alone in a
