@@ -81,7 +81,8 @@ gpu-gpt2: bin
 	$(PY) L2_gpu/gpt2_hf.py export data/gpt2.bin
 	$(PY) L2_gpu/gpt2_hf.py reference data/gpt2_prompt.bin --n 200
 	$(NVCC) -O3 -arch=$(ARCH) L2_gpu/gpt2.cu -o bin/gpt2
-	bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin $(R)/T4_gpt2_ours.json
+	bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin $(R)/T4_gpt2_ours.json fp16 data/gpt2_teacher.bin
+	bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin $(R)/T4_gpt2_ours_int8.json int8 data/gpt2_teacher.bin
 	$(PY) L2_gpu/gpt2_hf.py compare
 
 # Layer 4: the layer in Triton (needs a GPU; TRITON_INTERPRET=1 checks it on a CPU), and what torch.compile generates

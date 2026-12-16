@@ -157,6 +157,8 @@ def main() -> None:
         if name == "hf_fp32":
             logits.astype("<f4").tofile(ROOT / "data/gpt2_ref_logits.bin")
         print(f"{name}: {1 / sec:7.1f} tokens/s  ({sec * 1e3:.2f} ms per token, batch 1)  {setup}")
+    teacher = ids + ref["hf_fp32"]["ids"]  # for teacher forcing in gpt2.cu: total length, prompt length, ids
+    (ROOT / "data/gpt2_teacher.bin").write_bytes(struct.pack(f"<{2 + len(teacher)}i", len(teacher), len(ids), *teacher))
     res.mkdir(exist_ok=True)
     (res / "T4_gpt2_hf.json").write_text(json.dumps(ref, indent=1))
     print(f"wrote {res / 'T4_gpt2_hf.json'} and data/gpt2_ref_logits.bin; prompt: {len(ids)} tokens")
@@ -171,32 +173,51 @@ def compare(res: Path) -> None:
 
     tok = GPT2TokenizerFast.from_pretrained("openai-community/gpt2")
     ref = json.loads((res / "T4_gpt2_hf.json").read_text())
-    ours = json.loads((res / "T4_gpt2_ours.json").read_text())
     ref_logits = np.fromfile(ROOT / "data/gpt2_ref_logits.bin", dtype="<f4")
-    our_logits = np.fromfile(ROOT / "data/gpt2_our_logits.bin", dtype="<f4")[: len(ref_logits)]
-    err = float(np.abs(our_logits - ref_logits).max() / np.abs(ref_logits).max())
     top5 = lambda v: list(np.argsort(-v)[:5])  # noqa: E731
-    print(f"logits at the last prompt position vs HF FP32: max |diff| / max |logit| = {err:.1e}; "
-          f"top-5 tokens {'identical' if top5(our_logits) == top5(ref_logits) else 'DIFFER'}")  # fmt: skip
-    n = len(ours["ids"])
-    summary = {"prompt": ref["prompt"], "new_tokens": n, "logits_rel_err_vs_fp32": err, "versions": {}}
+    summary = {"prompt": ref["prompt"], "versions": {}}
     for name in [k for k in ref if k.startswith("hf_") and "ids" in ref[k]]:
-        same = first_diff(ours["ids"], ref[name]["ids"])
-        print(f"our tokens equal {name}'s for the first {same} of {n}")
-        summary["versions"][name] = {"tokens_per_s": 1 / ref[name]["seconds_per_token"], "same_tokens_as_ours": same}
-    summary["versions"]["ours_cuda_graph"] = {"tokens_per_s": 1 / ours["seconds_per_token"]}
+        summary["versions"][name] = {"tokens_per_s": 1 / ref[name]["seconds_per_token"]}
+    runs = {}
+    for w in ["fp16", "int8"]:
+        path = res / f"T4_gpt2_ours{'_int8' if w == 'int8' else ''}.json"
+        if not path.exists():
+            continue
+        o = runs[w] = json.loads(path.read_text())
+        lg = np.fromfile(ROOT / f"data/gpt2_our_logits{'_int8' if w == 'int8' else ''}.bin", dtype="<f4")
+        lg = lg[: len(ref_logits)]
+        err = float(np.abs(lg - ref_logits).max() / np.abs(ref_logits).max())
+        print(f"\nours {w}: logits at the last prompt position vs HF FP32: max |diff| / max |logit| = {err:.1e}; "
+              f"top-5 tokens {'identical' if top5(lg) == top5(ref_logits) else 'DIFFER'}")  # fmt: skip
+        n = len(o["ids"])
+        v = summary["versions"][f"ours_{w}"] = {
+            "tokens_per_s": 1 / o["seconds_per_token"],
+            "gb_per_s": o["bytes_per_token"] / o["seconds_per_token"] / 1e9,
+            "mb_per_token": o["bytes_per_token"] / 1e6,
+            "logits_rel_err_vs_fp32": err,
+            "top5_identical": top5(lg) == top5(ref_logits),
+        }
+        for name in [k for k in ref if k.startswith("hf_") and "ids" in ref[k]]:
+            same = first_diff(o["ids"], ref[name]["ids"])
+            v[f"same_tokens_as_{name}"] = same
+            print(f"  tokens equal {name}'s for the first {same} of {n}")
+        if o.get("teacher_top1_agreement", -1) >= 0:
+            v["teacher_top1_agreement"] = o["teacher_top1_agreement"]
+            v["teacher_perplexity"] = o["teacher_perplexity"]
+            print(f"  on Hugging Face FP32's text: our argmax = its next token {100 * o['teacher_top1_agreement']:.1f}%"
+                  f" of the time; perplexity {o['teacher_perplexity']:.3f}")
+    if "int8" in runs and "fp16" in runs:
+        same = first_diff(runs["int8"]["ids"], runs["fp16"]["ids"])
+        summary["versions"]["ours_int8"]["same_tokens_as_ours_fp16"] = same
+        print(f"\nours int8 tokens equal ours fp16's for the first {same} of {len(runs['int8']['ids'])}")
     print("\nbatch-1 generation speed (after the prompt):")
     for name, v in summary["versions"].items():
-        print(f"  {name:16s} {v['tokens_per_s']:8.1f} tokens/s")
-    bw = ours["bytes_per_token"] / ours["seconds_per_token"]
-    print(f"  ours reads {ours['bytes_per_token'] / 1e6:.0f} MB per token: {bw / 1e9:.0f} GB/s")
+        extra = f"  {v['gb_per_s']:.0f} GB/s, {v['mb_per_token']:.0f} MB per token" if "gb_per_s" in v else ""
+        print(f"  {name:18s} {v['tokens_per_s']:8.1f} tokens/s{extra}")
     print("\n--- prompt ---\n" + ref["prompt"])
-    print("--- ours (CUDA, FP16) ---\n" + tok.decode(ours["ids"]))
-    same = summary["versions"]["hf_fp32"]["same_tokens_as_ours"]
-    if same < n:
-        print(f"--- Hugging Face FP32, from token {same}, where the two first differ ---")
-        print(tok.decode(ref["hf_fp32"]["ids"][same:]))
-    summary["text_ours"] = tok.decode(ours["ids"])
+    for w, o in runs.items():
+        print(f"--- ours, {w} weights ---\n" + tok.decode(o["ids"]))
+        summary[f"text_ours_{w}"] = tok.decode(o["ids"])
     summary["text_hf_fp32"] = tok.decode(ref["hf_fp32"]["ids"])
     (res / "T4_gpt2.json").write_text(json.dumps(summary, indent=1))
     print(f"\nwrote {res / 'T4_gpt2.json'}")

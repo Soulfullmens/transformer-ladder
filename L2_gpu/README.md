@@ -224,5 +224,12 @@ prompt to 200 new tokens of text.
 - **What is left:** 1.53 ms against 1.07 ms at the memory roof. Each layer runs at about decode.cu's batch-1
   fraction (67%), and the LM head adds 77 MB per token.
 - Earlier run, timed differently (`results/T4_gpt2_run1_log.txt`): 648 against 94 tokens/s, the same tokens.
+- **INT8 weights (written, GPU run pending):** `bin/gpt2 ... int8` stores every weight matrix, the LM head included,
+  as INT8 with one FP32 scale per output column (absmax / 127, quantized on the GPU at load). A token then reads
+  124 MB instead of 247, so the memory roof doubles to about 1,870 tokens per second. `gemv_q8` reads 4 INT8 columns
+  per lane with one 32-bit load and applies the scale once to the finished sum. Quality is measured three ways: logits
+  at the last prompt position against Hugging Face FP32, generated tokens against FP16, and with **teacher forcing**
+  on Hugging Face FP32's 200 tokens: how often our argmax picks its next token, and the perplexity of that text
+  (FP16 and INT8 measured the same way).
 - **The text repeats itself** ("they were very intelligent, and ..."). That is GPT-2 small under greedy decoding;
   Hugging Face FP32 writes exactly the same text. Sampling (temperature, top-k) would fix it.

@@ -155,10 +155,11 @@ enum { OUT_HALF, OUT_FLOAT, OUT_QKV };
 
 // After a block has added its partial sums into Y: the block that arrives LAST for its 64 columns finishes the op.
 // osum (optional): also add each row's sum and sum of squares of the output, for the next LayerNorm.
-template <int NB, int OUT>
+// COLS: columns per block. scale (optional): per-column factor for INT8 weights, applied to the finished sum.
+template <int NB, int OUT, int COLS = 64>
 __device__ __forceinline__ void fused_tail(float *Y, int *cnt, int N, const float *bias, int act, const float *res,
                                            void *out, float *osum, half *Kc, half *Vc, const int *dpos, int d, int H,
-                                           int n0) {
+                                           int n0, const float *scale = nullptr) {
     __shared__ int last;
     int tid = threadIdx.x, lane = tid % 32;
     __threadfence();
@@ -168,10 +169,12 @@ __device__ __forceinline__ void fused_tail(float *Y, int *cnt, int N, const floa
     if (!last) return;
     __threadfence();
     int pos = OUT == OUT_QKV ? *dpos : 0;
-    for (int i = tid; i < NB * 64; i += 128) {  // a warp's 32 lanes are 32 columns of one row
-        int b = i / 64, n = n0 + i % 64;
+    for (int i = tid; i < NB * COLS; i += 128) {  // a warp's 32 lanes are 32 columns of one row
+        int b = i / COLS, n = n0 + i % COLS;
         size_t idx = (size_t)b * N + n;
-        float v = atomicExch(&Y[idx], 0.0f) + bias[n];  // read the full sum from L2 and leave a zero behind
+        float v = atomicExch(&Y[idx], 0.0f);  // read the full sum from L2 and leave a zero behind
+        if (scale) v *= scale[n];
+        v += bias[n];
         if (act == ACT_GELU) v = gelu(v);
         if (res) v += res[idx];
         if (OUT == OUT_FLOAT) {
