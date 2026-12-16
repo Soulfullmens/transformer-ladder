@@ -1,5 +1,8 @@
 # transformer-ladder
 
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Soulfullmens/transformer-ladder/blob/main/notebooks/gpt2_on_t4.ipynb)
+&nbsp;Run the GPT-2 comparison yourself on a free GPU in about 5 minutes, or try your own prompt.
+
 **A GPT-2 inference engine and a transformer layer, written by hand in CUDA and C and measured against the roofline
 at every step. On a free Tesla T4 it runs GPT-2 small 2× faster than Hugging Face with `torch.compile`, producing
 the same tokens.**
@@ -157,6 +160,7 @@ L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTor
 L3_allreduce/           ring all-reduce in MPI and CUDA
 L3b_data_parallel/      forward + backward in C, data-parallel training, overlap, ZeRO-1
 L4_compilers/           the layer in Triton, what torch.compile generates, Triton codegen check
+notebooks/              one-click Colab notebook: GPT-2 against Hugging Face, and your own prompt
 tools/cuda_check.sh     compile-check CUDA for the T4 on a machine without a GPU
 results/                every measured number (JSON), plot and GPU run log, with the machine it came from
 ```
