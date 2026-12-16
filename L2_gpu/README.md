@@ -224,12 +224,30 @@ prompt to 200 new tokens of text.
 - **What is left:** 1.53 ms against 1.07 ms at the memory roof. Each layer runs at about decode.cu's batch-1
   fraction (67%), and the LM head adds 77 MB per token.
 - Earlier run, timed differently (`results/T4_gpt2_run1_log.txt`): 648 against 94 tokens/s, the same tokens.
-- **INT8 weights (written, GPU run pending):** `bin/gpt2 ... int8` stores every weight matrix, the LM head included,
-  as INT8 with one FP32 scale per output column (absmax / 127, quantized on the GPU at load). A token then reads
-  124 MB instead of 247, so the memory roof doubles to about 1,870 tokens per second. `gemv_q8` reads 4 INT8 columns
-  per lane with one 32-bit load and applies the scale once to the finished sum. Quality is measured three ways: logits
-  at the last prompt position against Hugging Face FP32, generated tokens against FP16, and with **teacher forcing**
-  on Hugging Face FP32's 200 tokens: how often our argmax picks its next token, and the perplexity of that text
-  (FP16 and INT8 measured the same way).
 - **The text repeats itself** ("they were very intelligent, and ..."). That is GPT-2 small under greedy decoding;
   Hugging Face FP32 writes exactly the same text. Sampling (temperature, top-k) would fix it.
+
+### INT8 weights (`bin/gpt2 ... int8`, `results/T4_gpt2_run3_log.txt`)
+
+Every weight matrix, the LM head included, stored as INT8 with one FP32 scale per output column (absmax / 127,
+quantized on the GPU at load). `gemv_q8` reads 4 INT8 columns per lane with one 32-bit load and applies the scale
+once to the finished sum; activations, LayerNorm, softmax and all sums stay FP32.
+
+| Same run, batch 1 | Tokens per second | MB read per token | Teacher-forced top-1 = HF FP32 | Perplexity of HF FP32's text |
+|---|---|---|---|---|
+| Hugging Face FP16, compiled + CUDA graphs | 323.4 | | | |
+| Ours, FP16 weights | 656.7 | 247 | 100.0% | 1.619 |
+| **Ours, INT8 weights** | **1,045** | 124 | 95.5% | 1.645 (+1.6%) |
+
+- **1.59× faster than our FP16, 3.2× Hugging Face compiled in the same run.** Half the bytes did not give half
+  the time, and the two runs show why. Fitting time = fixed + bytes / bandwidth to them gives about **0.39 ms fixed
+  per token and 217 GB/s for the weight bytes** (94% of the roof). (Two points and two different matrix kernels, so
+  this is an estimate.) The weights already stream at nearly full speed; what INT8 exposed is the per-token fixed
+  cost of 63 small kernels: launch gaps, last-block tails, attention, LayerNorm statistics. That is the next target.
+- **Quality: a small, measured loss.** With Hugging Face FP32's 200 tokens given one at a time (teacher forcing), INT8
+  picks the same next token 95.5% of the time and the perplexity of that text rises 1.6% (1.619 → 1.645). FP16 picks
+  the same token every time.
+- **Free-running text parts ways at token 8**, as expected once one argmax flips: after that the two models continue
+  different texts. The INT8 text is fluent (and, by chance, repeats itself less). Teacher forcing is the fair measure;
+  the first-divergence count is not.
+- **Logits** at the last prompt position: 1.3% max relative error against FP32 (FP16: 0.05%), same top 5.

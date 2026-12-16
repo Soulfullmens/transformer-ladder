@@ -1,0 +1,53 @@
+# Colab Tesla T4, GPT-2 run 3 (make gpu-gpt2): adds INT8 weights and teacher forcing. Download progress lines removed.
+wrote data/gpt2.bin (498 MB): 12 layers, d=768, vocab 50257
+hf_fp32:    81.7 tokens/s  (12.24 ms per token, batch 1)  {'compiled_by_generate': False}
+hf_fp16:   104.8 tokens/s  (9.55 ms per token, batch 1)  {'compiled_by_generate': False}
+W1216 11:54:20.599000 1424 torch/_inductor/utils.py:1806] [0/0] Not enough SMs to use max_autotune_gemm mode
+hf_fp16_compiled:   323.4 tokens/s  (3.09 ms per token, batch 1)  {'cache_implementation': 'static', 'compiled_by_generate': True}
+bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin results/T4_gpt2_ours.json fp16 data/gpt2_teacher.bin
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+GPT-2 FP16 weights: 12 layers, d=768, 12 heads, vocab 50257; 247 MB of weights read per token; prompt 45 tokens, 200 new
+one step = one CUDA graph of 63 kernels
+generation: 1.523 ms per token = 657 tokens/s, 162 GB/s of weights (70% of the T4's measured 232)
+teacher forcing over Hugging Face FP32's 200 tokens: our argmax = its token 100.0% of the time, perplexity 1.619
+bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin results/T4_gpt2_ours_int8.json int8 data/gpt2_teacher.bin
+GPT-2 INT8 weights: 12 layers, d=768, 12 heads, vocab 50257; 124 MB of weights read per token; prompt 45 tokens, 200 new
+one step = one CUDA graph of 63 kernels
+generation: 0.957 ms per token = 1045 tokens/s, 130 GB/s of weights (56% of the T4's measured 232)
+teacher forcing over Hugging Face FP32's 200 tokens: our argmax = its token 95.5% of the time, perplexity 1.645
+python3 L2_gpu/gpt2_hf.py compare
+
+ours fp16: logits at the last prompt position vs HF FP32: max |diff| / max |logit| = 4.8e-04; top-5 tokens identical
+  tokens equal hf_fp32's for the first 200 of 200
+  tokens equal hf_fp16's for the first 30 of 200
+  tokens equal hf_fp16_compiled's for the first 200 of 200
+  on Hugging Face FP32's text: our argmax = its next token 100.0% of the time; perplexity 1.619
+
+ours int8: logits at the last prompt position vs HF FP32: max |diff| / max |logit| = 1.3e-02; top-5 tokens identical
+  tokens equal hf_fp32's for the first 8 of 200
+  tokens equal hf_fp16's for the first 8 of 200
+  tokens equal hf_fp16_compiled's for the first 8 of 200
+  on Hugging Face FP32's text: our argmax = its next token 95.5% of the time; perplexity 1.645
+
+ours int8 tokens equal ours fp16's for the first 8 of 200
+
+batch-1 generation speed (after the prompt):
+  hf_fp32                81.7 tokens/s
+  hf_fp16               104.8 tokens/s
+  hf_fp16_compiled      323.4 tokens/s
+  ours_fp16             656.7 tokens/s  162 GB/s, 247 MB per token
+  ours_int8            1045.4 tokens/s  130 GB/s, 124 MB per token
+
+--- ours, fp16 weights --- (identical to runs 1 and 2)
+--- ours, int8 weights ---
+"The unicorns were very good at speaking English," says Dr. David B. Burdick, a professor of anthropology at the University of Colorado Boulder and lead author of the study. "They were very good at speaking English."
+
+The unicorns were found in the Andes Mountains in the late 19th century, and they were found in the area's ancient forests. The researchers found that the unicorns were able to communicate with each other through their tongues.
+
+"They were able to communicate with each other through their tongues," says Burdick. "They were able to communicate with each other through their tongues."
+
+The unicorns were found in the Andes Mountains in the late 19th century.
+
+The researchers found that the unicorns were able to communicate with each other through their tongues.
+
+"They were able to communicate with each other through their tongues. They were able to communicate with each other through their tongues. They were able to

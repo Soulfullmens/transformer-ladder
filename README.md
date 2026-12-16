@@ -15,7 +15,7 @@ that every implementation is checked against, op by op.
 | [CPU](L2_perf/LOG.md) | 4 cores, AVX-512 + AMX | 48.6 s | **10.4 ms** | 4,691× | FP32 version at 50% of the measured roof |
 | [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 33.4 ms | **1.70 ms** | 19.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
 | [Inference decode](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode) | Tesla T4, KV cache | 266 µs/token | **110 µs/token** | 2.4× (6.5× at batch 16, 5.4× at batch 32) | **82% of the DRAM roof** at batch 16 |
-| [Real GPT-2 writing text](L2_gpu/README.md#real-gpt-2-writing-text-gpt2cu-make-gpu-gpt2) | Tesla T4, 124M parameters | Hugging Face, compiled + CUDA graphs: 266 tokens/s | **654 tokens/s** | 2.5× (6.9× vs eager) | all 200 tokens identical to Hugging Face FP32 |
+| [Real GPT-2 writing text](L2_gpu/README.md#real-gpt-2-writing-text-gpt2cu-make-gpu-gpt2) | Tesla T4, 124M parameters | Hugging Face, compiled + CUDA graphs: 266–323 tokens/s | **657 FP16, 1,045 INT8** tokens/s | 2.0–2.5× FP16, 3.2× INT8 | FP16: all 200 tokens = Hugging Face FP32; INT8: perplexity +1.6% |
 | [All-reduce](L3_allreduce/README.md) | 4 MPI processes | naive reduce-to-root | ring | 2.5–3.5× | matches `MPI_Allreduce` |
 | [Data-parallel training](L3b_data_parallel/README.md) | 4 MPI processes | plain all-reduce, 80% | ZeRO-1, **88%** | | weak-scaling efficiency |
 | [Triton](L4_compilers/README.md) | Tesla T4 | | 30 ms, correct | | explains why: no tensor-core path on sm_75 |
@@ -30,7 +30,8 @@ that every implementation is checked against, op by op.
 - **LLM inference.** Token-by-token decode with a KV cache, split-K matrix-vector products and flash-decoding,
   scored against memory bandwidth, the real limit of serving.
 - **A real model, end to end.** GPT-2 small with OpenAI's weights generating text: one CUDA graph per token,
-  the same 200 tokens as Hugging Face FP32, 2.5× faster than Hugging Face compiled with CUDA graphs.
+  the same 200 tokens as Hugging Face FP32, 2–2.5× faster than Hugging Face compiled with CUDA graphs;
+  INT8 weights reach 1,045 tokens/s for a 1.6% perplexity cost.
 - **Performance analysis, not just speed.** Measured roofs instead of spec-sheet peaks, a per-op roofline for every
   version, and a profile that says where the remaining time goes and why.
 - **Distributed training from first principles.** A backward pass checked by finite differences, a ring all-reduce,

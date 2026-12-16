@@ -1,30 +1,43 @@
 {
  "device": "Tesla T4",
- "note": "Colab run 2 (results/T4_gpt2_run2_log.txt); run 1 in T4_gpt2_run1_log.txt",
+ "note": "Colab run 3 (results/T4_gpt2_run3_log.txt); runs 1-2 in T4_gpt2_run1_log.txt, T4_gpt2_run2_log.txt",
  "prompt_tokens": 45,
  "new_tokens": 200,
  "graph_kernels": 63,
- "bytes_per_token": 247000000.0,
- "logits_rel_err_vs_fp32": 0.00029,
- "top5_identical": true,
  "versions": {
   "hf_fp32": {
-   "tokens_per_s": 90.6,
-   "same_tokens_as_ours": 200
+   "tokens_per_s": 81.7
   },
   "hf_fp16": {
-   "tokens_per_s": 95.3,
-   "same_tokens_as_ours": 30
+   "tokens_per_s": 104.8
   },
   "hf_fp16_compiled": {
-   "tokens_per_s": 266.1,
-   "same_tokens_as_ours": 200,
+   "tokens_per_s": 323.4,
    "setup": "static KV cache, compiled by generate() (torch.compile reduce-overhead, CUDA graphs)"
   },
-  "ours_cuda_graph": {
-   "tokens_per_s": 654.2,
-   "seconds_per_token": 0.001529,
-   "dram_gbs": 162
+  "ours_fp16": {
+   "tokens_per_s": 656.7,
+   "seconds_per_token": 0.001523,
+   "mb_per_token": 247,
+   "gb_per_s": 162,
+   "logits_rel_err_vs_fp32": 0.00048,
+   "top5_identical": true,
+   "same_tokens_as_hf_fp32": 200,
+   "same_tokens_as_hf_fp16_compiled": 200,
+   "teacher_top1_agreement": 1.0,
+   "teacher_perplexity": 1.619
+  },
+  "ours_int8": {
+   "tokens_per_s": 1045.4,
+   "seconds_per_token": 0.000957,
+   "mb_per_token": 124,
+   "gb_per_s": 130,
+   "logits_rel_err_vs_fp32": 0.013,
+   "top5_identical": true,
+   "same_tokens_as_hf_fp32": 8,
+   "same_tokens_as_ours_fp16": 8,
+   "teacher_top1_agreement": 0.955,
+   "teacher_perplexity": 1.645
   }
  }
 }
