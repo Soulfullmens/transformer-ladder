@@ -218,5 +218,8 @@ prompt to 200 new tokens of text.
   of 63 kernels per token, with the token and position kept on the GPU.
 - **Where the rest goes:** 69% of the memory roof (1.54 ms against 1.07 ms ideal). The per-layer block runs at about
   the same fraction as decode.cu at batch 1 (67%); the LM head adds 77 MB per token.
+- **A fairer baseline is written (GPU run pending):** `gpt2_hf.py reference` now also times Hugging Face FP16 with
+  a static KV cache and `torch.compile(mode="reduce-overhead")`, which captures each step as a CUDA graph like ours.
+  All variants are timed the same way: a timestamp per token after a CUDA sync, median gap between tokens.
 - **The text repeats itself** ("they were very intelligent, and ..."). That is GPT-2 small under greedy decoding;
   Hugging Face FP32 writes exactly the same text. Sampling (temperature, top-k) would fix it.

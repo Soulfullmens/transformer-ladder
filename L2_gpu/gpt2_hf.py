@@ -61,29 +61,47 @@ def read_prompt(path: Path) -> tuple[list[int], int]:
     return list(struct.unpack(f"<{plen}i", raw[8 : 8 + 4 * plen])), n_new
 
 
-def hf_greedy(model, ids: list[int], n: int, device: str, reps: int = 3) -> tuple[list[int], float, np.ndarray]:
-    """Greedy generation with Hugging Face, the KV cache on. Returns new tokens, median seconds per new token (after
-    the prompt), and the logits at the last prompt position."""
+def hf_greedy(model, ids: list[int], n: int, device: str, extra: dict | None = None, warm: int = 1):
+    """Greedy generation with Hugging Face, the KV cache on. Returns new tokens, median seconds per new token, and the
+    logits at the last prompt position. Each token's time is stamped by a logits processor after a CUDA sync (the
+    generate loop syncs every token anyway), and the median gap between tokens is taken: the prompt, the first token
+    and any recompilation are left out, the same way for every variant."""
     import torch
+    from transformers import LogitsProcessor, LogitsProcessorList
+
+    class Stamp(LogitsProcessor):
+        def __init__(self):
+            self.t = []
+
+        def __call__(self, input_ids, scores):
+            if device == "cuda":
+                torch.cuda.synchronize()
+            self.t.append(time.perf_counter())
+            return scores
 
     x = torch.tensor([ids], device=device)
+    kw = dict(max_new_tokens=n, min_new_tokens=n, do_sample=False, pad_token_id=50256, **(extra or {}))
     with torch.no_grad():
         logits = model(x).logits[0, -1].float().cpu().numpy()
-        kw = dict(max_new_tokens=n, min_new_tokens=n, do_sample=False, pad_token_id=50256)
-        out = model.generate(x, **kw)  # warm-up
-        times = []
-        for _ in range(reps):
-            sync = torch.cuda.synchronize if device == "cuda" else (lambda: None)
-            sync()
-            t0 = time.perf_counter()
-            model.generate(x, max_new_tokens=1, min_new_tokens=1, do_sample=False, pad_token_id=50256)
-            sync()
-            t1 = time.perf_counter()
+        for _ in range(warm):
             model.generate(x, **kw)
-            sync()
-            t2 = time.perf_counter()
-            times.append(((t2 - t1) - (t1 - t0)) / (n - 1))  # subtract the prompt and first token
-    return out[0, len(ids) :].tolist(), float(np.median(times)), logits
+        st = Stamp()
+        out = model.generate(x, logits_processor=LogitsProcessorList([st]), **kw)
+    gaps = np.diff(st.t)
+    return out[0, len(ids) :].tolist(), float(np.median(gaps)), logits
+
+
+def hf_variants(model, device: str):
+    """(name, model, extra generate kwargs, warm-up runs): eager FP32 and FP16 as most people run it, then Hugging
+    Face's fastest documented batch-1 setup: a static KV cache and torch.compile(mode="reduce-overhead"), which
+    captures each decode step as a CUDA graph, like ours."""
+    import torch
+
+    yield "hf_fp32", model.to(device=device, dtype=torch.float32), {}, 1
+    yield "hf_fp16", model.to(device=device, dtype=torch.float16), {}, 1
+    if device == "cuda":
+        model.forward = torch.compile(model.forward, mode="reduce-overhead", fullgraph=True)
+        yield "hf_fp16_compiled", model, {"cache_implementation": "static", "disable_compile": True}, 3
 
 
 def main() -> None:
@@ -110,10 +128,16 @@ def main() -> None:
     ids = tok(a.prompt)["input_ids"]
     write_prompt(Path(a.path or ROOT / "data/gpt2_prompt.bin"), ids, a.n)
     ref = {"prompt": a.prompt, "prompt_ids": ids, "device": torch.cuda.get_device_name() if device == "cuda" else "cpu"}
-    for name, dtype in [("hf_fp32", torch.float32), ("hf_fp16", torch.float16)]:
-        m = model.to(device=device, dtype=dtype)
-        new, sec, logits = hf_greedy(m, ids, a.n, device)
-        ref[name] = {"ids": new, "seconds_per_token": sec}
+    for name, m, extra, warm in hf_variants(model, device):
+        t0 = time.perf_counter()
+        try:
+            new, sec, logits = hf_greedy(m, ids, a.n, device, extra, warm)
+        except (TypeError, ValueError) as e:
+            if "disable_compile" not in str(e):
+                raise
+            extra = {k: v for k, v in extra.items() if k != "disable_compile"}  # older or newer transformers
+            new, sec, logits = hf_greedy(m, ids, a.n, device, extra, warm)
+        ref[name] = {"ids": new, "seconds_per_token": sec, "setup": extra, "wall_seconds": time.perf_counter() - t0}
         if name == "hf_fp32":
             logits.astype("<f4").tofile(ROOT / "data/gpt2_ref_logits.bin")
         print(f"{name}: {1 / sec:7.1f} tokens/s  ({sec * 1e3:.2f} ms per token, batch 1)")
@@ -140,7 +164,7 @@ def compare(res: Path) -> None:
           f"top-5 tokens {'identical' if top5(our_logits) == top5(ref_logits) else 'DIFFER'}")  # fmt: skip
     n = len(ours["ids"])
     summary = {"prompt": ref["prompt"], "new_tokens": n, "logits_rel_err_vs_fp32": err, "versions": {}}
-    for name in ["hf_fp32", "hf_fp16"]:
+    for name in [k for k in ref if k.startswith("hf_")]:
         same = first_diff(ours["ids"], ref[name]["ids"])
         print(f"our tokens equal {name}'s for the first {same} of {n}")
         summary["versions"][name] = {"tokens_per_s": 1 / ref[name]["seconds_per_token"], "same_tokens_as_ours": same}
