@@ -1,0 +1,19 @@
+Run 4: first run of notebooks/gpt2_on_t4.ipynb through the "Open in Colab" button (free Colab, Tesla T4), 2026-12-16.
+Every cell ran with no error; the chart cell displayed results/T4_gpt2.png.
+
+== make gpu-gpt2 (unicorn prompt, 45 prompt tokens, 200 new) ==
+hf_fp32:            97.5 tokens/s  (10.25 ms per token, batch 1)
+hf_fp16:            99.2 tokens/s  (10.08 ms per token, batch 1)
+hf_fp16_compiled:  290.6 tokens/s  (3.44 ms per token, batch 1)  {'cache_implementation': 'static', 'compiled_by_generate': True}
+ours fp16: 1.506 ms per token = 664 tokens/s, 164 GB/s of weights (71% of 232); teacher top-1 100.0%, perplexity 1.619
+ours int8: 0.939 ms per token = 1065 tokens/s, 132 GB/s of weights (57% of 232); teacher top-1 95.5%, perplexity 1.645
+ours fp16 vs HF FP32 logits: max |diff| / max |logit| = 2.7e-04, top-5 identical; tokens equal hf_fp32 and hf_fp16_compiled for 200 of 200
+ours int8 vs HF FP32 logits: 1.3e-02, top-5 identical; tokens equal for the first 8 of 200
+speedup over HF compiled: 2.29x (fp16), 3.66x (int8)
+
+== custom prompt cell: "The most important thing about GPU programming is", N = 100 ==
+ours fp16: 1.490 ms per token = 671 tokens/s; teacher top-1 99.0%, perplexity 2.168
+ours int8: 0.923 ms per token = 1084 tokens/s; teacher top-1 90.0%, perplexity 2.263
+fp16 text: " that it's easy to understand.\n\nThe first thing you need to know is that the GPU is a very powerful machine. ..."
+int8 text: " that it's easy to write programs that work on any GPU. ..."
+(fp16 99% rather than 100%: one of the 100 positions is a near-tie between two tokens that FP16 rounding flips.)
