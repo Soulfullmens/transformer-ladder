@@ -200,26 +200,29 @@ prompt to 200 new tokens of text.
 - **Score:** tokens per second at batch 1 against Hugging Face (FP32 and FP16, KV cache on), and the fraction of the
   memory roof: a token reads 247 MB of FP16 weights, so the T4's 232 GB/s allows at most about 940 tokens per second.
 
-### Results (Colab Tesla T4, `results/T4_gpt2_run1_log.txt`)
+### Results (Colab Tesla T4, `results/T4_gpt2_run2_log.txt`)
 
-| Batch 1, 200 new tokens | Tokens per second | Same tokens as HF FP32 |
-|---|---|---|
-| Hugging Face, FP32 | 94.4 | (reference) |
-| Hugging Face, FP16 | 92.7 | first 30 of 200 |
-| **Ours: CUDA, FP16 weights, one graph per token** | **648** (1.54 ms, 160 GB/s, 69% of the DRAM roof) | **all 200** |
+| Batch 1, 200 new tokens | Tokens per second | ms per token | Same tokens as ours |
+|---|---|---|---|
+| Hugging Face, FP32, eager | 90.6 | 11.04 | all 200 |
+| Hugging Face, FP16, eager | 95.3 | 10.49 | first 30 |
+| Hugging Face, FP16, **static KV cache + `torch.compile`** (CUDA graphs) | 266.1 | 3.76 | all 200 |
+| **Ours: CUDA, one graph of 63 kernels per token** | **654** | **1.53** | |
 
-- **Correct:** the logits at the last prompt position match Hugging Face FP32 to 3e-4 (relative), with the same top 5,
-  and all 200 greedy tokens are identical to Hugging Face FP32.
-- **More accurate than Hugging Face's own FP16 path**, which parts ways at token 30. Ours stores weights in FP16 but
-  keeps activations, LayerNorm, softmax and every sum in FP32; theirs runs activations in FP16 too.
-- **6.9× faster than Hugging Face** at batch 1. To be fair about why: Hugging Face's eager generate loop is limited
-  by Python and kernel-launch overhead (about 10 ms per token in FP32 and FP16 alike, which a memory-bound model
-  should not show), and its speed would rise with a static KV cache and `torch.compile`. Ours replays one CUDA graph
-  of 63 kernels per token, with the token and position kept on the GPU.
-- **Where the rest goes:** 69% of the memory roof (1.54 ms against 1.07 ms ideal). The per-layer block runs at about
-  the same fraction as decode.cu at batch 1 (67%); the LM head adds 77 MB per token.
-- **A fairer baseline is written (GPU run pending):** `gpt2_hf.py reference` now also times Hugging Face FP16 with
-  a static KV cache and `torch.compile(mode="reduce-overhead")`, which captures each step as a CUDA graph like ours.
-  All variants are timed the same way: a timestamp per token after a CUDA sync, median gap between tokens.
+- **Correct:** the logits at the last prompt position match Hugging Face FP32 to 3e-4 (relative), with the same top 5;
+  all 200 greedy tokens are identical to Hugging Face FP32, and to Hugging Face's compiled FP16.
+- **2.5× faster than Hugging Face's fastest batch-1 setup**: its static KV cache, which makes `generate()` compile
+  the model with `torch.compile(mode="reduce-overhead")` and replay each step as a CUDA graph, as ours does
+  (`compiled_by_generate: True` in the log). The eager loops (about 10 ms per token in FP32 and FP16 alike) are
+  limited by Python and launch overhead, not by the GPU; against them ours is 6.9×, but 2.5× is the fair number.
+- **Why ours is still faster:** both run as CUDA graphs, so the difference is the kernels. Ours read the weights at
+  162 GB/s (70% of the measured DRAM roof); Hugging Face compiled reaches 66 GB/s (28%). At batch 1 its matrix
+  products are cuBLAS GEMMs with one row, and LayerNorm, the bias and GELU are separate passes; ours are split-K
+  matrix-vector products with LayerNorm and the epilogue folded in.
+- **More accurate than Hugging Face's eager FP16**, which parts ways at token 30. Ours stores weights in FP16 but
+  keeps activations, LayerNorm, softmax and every sum in FP32.
+- **What is left:** 1.53 ms against 1.07 ms at the memory roof. Each layer runs at about decode.cu's batch-1
+  fraction (67%), and the LM head adds 77 MB per token.
+- Earlier run, timed differently (`results/T4_gpt2_run1_log.txt`): 648 against 94 tokens/s, the same tokens.
 - **The text repeats itself** ("they were very intelligent, and ..."). That is GPT-2 small under greedy decoding;
   Hugging Face FP32 writes exactly the same text. Sampling (temperature, top-k) would fix it.

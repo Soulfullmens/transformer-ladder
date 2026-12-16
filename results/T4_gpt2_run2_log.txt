@@ -1,0 +1,25 @@
+# Colab Tesla T4, GPT-2 run 2 (make gpu-gpt2): adds Hugging Face with the static KV cache, compiled by generate()
+# (torch.compile, mode "reduce-overhead": CUDA graphs). Every variant timed the same way: per-token timestamps after
+# a CUDA sync, median gap. Download progress lines removed.
+wrote data/gpt2.bin (498 MB): 12 layers, d=768, vocab 50257
+hf_fp32:    90.6 tokens/s  (11.04 ms per token, batch 1)  {'compiled_by_generate': False}
+hf_fp16:    95.3 tokens/s  (10.49 ms per token, batch 1)  {'compiled_by_generate': False}
+W1216 09:43:46.649000 4467 torch/_inductor/utils.py:1806] [0/0] Not enough SMs to use max_autotune_gemm mode
+hf_fp16_compiled:   266.1 tokens/s  (3.76 ms per token, batch 1)  {'cache_implementation': 'static', 'compiled_by_generate': True}
+wrote /content/transformer-ladder/results/T4_gpt2_hf.json and data/gpt2_ref_logits.bin; prompt: 45 tokens
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+GPT-2: 12 layers, d=768, 12 heads, vocab 50257; 247 MB of FP16 weights read per token; prompt 45 tokens, 200 new
+one step = one CUDA graph of 63 kernels
+generation: 1.529 ms per token = 654 tokens/s, 162 GB/s of weights (70% of the T4's measured 232)
+logits at the last prompt position vs HF FP32: max |diff| / max |logit| = 2.9e-04; top-5 tokens identical
+our tokens equal hf_fp32's for the first 200 of 200
+our tokens equal hf_fp16's for the first 30 of 200
+our tokens equal hf_fp16_compiled's for the first 200 of 200
+
+batch-1 generation speed (after the prompt):
+  hf_fp32              90.6 tokens/s
+  hf_fp16              95.3 tokens/s
+  hf_fp16_compiled    266.1 tokens/s
+  ours_cuda_graph     654.2 tokens/s
+  ours reads 247 MB per token: 162 GB/s
+(generated text identical to run 1: results/T4_gpt2_run1_log.txt)
