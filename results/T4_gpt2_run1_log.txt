@@ -1,0 +1,31 @@
+# Colab Tesla T4, GPT-2 run 1 (make gpu-gpt2); download progress lines removed
+wrote data/gpt2.bin (498 MB): 12 layers, d=768, vocab 50257
+hf_fp32:    94.4 tokens/s  (10.59 ms per token, batch 1)
+hf_fp16:    92.7 tokens/s  (10.78 ms per token, batch 1)
+wrote /content/transformer-ladder/results/T4_gpt2_hf.json and data/gpt2_ref_logits.bin; prompt: 45 tokens
+nvcc -O3 -arch=sm_75 L2_gpu/gpt2.cu -o bin/gpt2
+bin/gpt2 data/gpt2.bin data/gpt2_prompt.bin results/T4_gpt2_ours.json
+device: Tesla T4, sm_75, 40 SMs, boost clock 1590 MHz, mem clock 5001 MHz, 256-bit bus
+GPT-2: 12 layers, d=768, 12 heads, vocab 50257; 247 MB of FP16 weights read per token; prompt 45 tokens, 200 new
+one step = one CUDA graph of 63 kernels
+generation: 1.543 ms per token = 648 tokens/s, 160 GB/s of weights (69% of the T4's measured 232)
+wrote results/T4_gpt2_ours.json and data/gpt2_our_logits.bin
+python3 L2_gpu/gpt2_hf.py compare
+logits at the last prompt position vs HF FP32: max |diff| / max |logit| = 3.1e-04; top-5 tokens identical
+our tokens equal hf_fp32's for the first 200 of 200
+our tokens equal hf_fp16's for the first 30 of 200
+
+batch-1 generation speed (after the prompt):
+  hf_fp32              94.4 tokens/s
+  hf_fp16              92.7 tokens/s
+  ours_cuda_graph     648.0 tokens/s
+  ours reads 247 MB per token: 160 GB/s
+
+--- prompt ---
+In a shocking finding, scientists discovered a herd of unicorns living in a remote, previously unexplored valley, in the Andes Mountains. Even more surprising to the researchers was the fact that the unicorns spoke perfect English.
+--- ours (CUDA, FP16) ---
+
+
+"The unicorns were very intelligent, and they were very intelligent," said lead author Dr. David H. Hirsch, a professor of anthropology at the University of California, Berkeley. "They were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent, and they were very intelligent
+
+wrote /content/transformer-ladder/results/T4_gpt2.json

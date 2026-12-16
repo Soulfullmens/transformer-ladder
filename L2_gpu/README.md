@@ -200,4 +200,23 @@ prompt to 200 new tokens of text.
 - **Score:** tokens per second at batch 1 against Hugging Face (FP32 and FP16, KV cache on), and the fraction of the
   memory roof: a token reads 247 MB of FP16 weights, so the T4's 232 GB/s allows at most about 940 tokens per second.
 
-Status: written and checked on the CPU; GPU run pending.
+### Results (Colab Tesla T4, `results/T4_gpt2_run1_log.txt`)
+
+| Batch 1, 200 new tokens | Tokens per second | Same tokens as HF FP32 |
+|---|---|---|
+| Hugging Face, FP32 | 94.4 | (reference) |
+| Hugging Face, FP16 | 92.7 | first 30 of 200 |
+| **Ours: CUDA, FP16 weights, one graph per token** | **648** (1.54 ms, 160 GB/s, 69% of the DRAM roof) | **all 200** |
+
+- **Correct:** the logits at the last prompt position match Hugging Face FP32 to 3e-4 (relative), with the same top 5,
+  and all 200 greedy tokens are identical to Hugging Face FP32.
+- **More accurate than Hugging Face's own FP16 path**, which parts ways at token 30. Ours stores weights in FP16 but
+  keeps activations, LayerNorm, softmax and every sum in FP32; theirs runs activations in FP16 too.
+- **6.9× faster than Hugging Face** at batch 1. To be fair about why: Hugging Face's eager generate loop is limited
+  by Python and kernel-launch overhead (about 10 ms per token in FP32 and FP16 alike, which a memory-bound model
+  should not show), and its speed would rise with a static KV cache and `torch.compile`. Ours replays one CUDA graph
+  of 63 kernels per token, with the token and position kept on the GPU.
+- **Where the rest goes:** 69% of the memory roof (1.54 ms against 1.07 ms ideal). The per-layer block runs at about
+  the same fraction as decode.cu at batch 1 (67%); the LM head adds 77 MB per token.
+- **The text repeats itself** ("they were very intelligent, and ..."). That is GPT-2 small under greedy decoding;
+  Hugging Face FP32 writes exactly the same text. Sampling (temperature, top-k) would fix it.

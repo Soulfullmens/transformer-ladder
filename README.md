@@ -15,6 +15,7 @@ that every implementation is checked against, op by op.
 | [CPU](L2_perf/LOG.md) | 4 cores, AVX-512 + AMX | 48.6 s | **10.4 ms** | 4,691× | FP32 version at 50% of the measured roof |
 | [One GPU](L2_gpu/README.md) | Tesla T4 (Colab) | 33.4 ms | **1.70 ms** | 19.7× | PyTorch FP16: 0.80 ms (`torch.compile`) |
 | [Inference decode](L2_gpu/README.md#inference-decode-one-token-at-a-time-decodecu-make-gpu-decode) | Tesla T4, KV cache | 266 µs/token | **110 µs/token** | 2.4× (6.5× at batch 16, 5.4× at batch 32) | **82% of the DRAM roof** at batch 16 |
+| [Real GPT-2 writing text](L2_gpu/README.md#real-gpt-2-writing-text-gpt2cu-make-gpu-gpt2) | Tesla T4, 124M parameters | Hugging Face: 94 tokens/s | **648 tokens/s** | 6.9× | all 200 tokens identical to Hugging Face FP32 |
 | [All-reduce](L3_allreduce/README.md) | 4 MPI processes | naive reduce-to-root | ring | 2.5–3.5× | matches `MPI_Allreduce` |
 | [Data-parallel training](L3b_data_parallel/README.md) | 4 MPI processes | plain all-reduce, 80% | ZeRO-1, **88%** | | weak-scaling efficiency |
 | [Triton](L4_compilers/README.md) | Tesla T4 | | 30 ms, correct | | explains why: no tensor-core path on sm_75 |
@@ -28,6 +29,8 @@ that every implementation is checked against, op by op.
   written three times (C, CUDA FP32, CUDA tensor cores).
 - **LLM inference.** Token-by-token decode with a KV cache, split-K matrix-vector products and flash-decoding,
   scored against memory bandwidth, the real limit of serving.
+- **A real model, end to end.** GPT-2 small with OpenAI's weights generating text: one CUDA graph per token,
+  the same 200 tokens as Hugging Face FP32, 6.9× faster than its batch-1 generate loop.
 - **Performance analysis, not just speed.** Measured roofs instead of spec-sheet peaks, a per-op roofline for every
   version, and a profile that says where the remaining time goes and why.
 - **Distributed training from first principles.** A backward pass checked by finite differences, a ring all-reduce,
@@ -150,8 +153,6 @@ results/                every measured number (JSON), plot and GPU run log, with
 - **Decode:** Batch 1 is at 109 µs (d3:
   5 fused kernels as one CUDA graph) against a 75 µs memory limit; the rest is inside the matrix-vector kernels. Batch 32 at
   short contexts reaches only 46% (d4); fixed per-step costs dominate there.
-- **Real GPT-2 generating text** with these kernels (`L2_gpu/gpt2.cu`, `make gpu-gpt2`): written and checked on
-  the CPU; GPU run pending.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 

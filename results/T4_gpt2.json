@@ -1,0 +1,25 @@
+{
+ "device": "Tesla T4",
+ "note": "Colab run 1 (results/T4_gpt2_run1_log.txt), from the printed output",
+ "prompt_tokens": 45,
+ "new_tokens": 200,
+ "graph_kernels": 63,
+ "bytes_per_token": 247000000.0,
+ "logits_rel_err_vs_fp32": 0.00031,
+ "top5_identical": true,
+ "versions": {
+  "hf_fp32": {
+   "tokens_per_s": 94.4,
+   "same_tokens_as_ours": 200
+  },
+  "hf_fp16": {
+   "tokens_per_s": 92.7,
+   "same_tokens_as_ours": 30
+  },
+  "ours_cuda_graph": {
+   "tokens_per_s": 648.0,
+   "seconds_per_token": 0.001543,
+   "dram_gbs": 160
+  }
+ }
+}
