@@ -1,12 +1,28 @@
 # transformer-ladder
 
-**One GPT-2 transformer layer, made fast by hand at every level of the stack: C with AVX-512 and Intel AMX on a CPU,
-CUDA with tensor cores on a GPU, Triton, and a hand-written ring all-reduce for multi-process training. Every number
-is measured on real hardware, checked against a reference, and placed on a roofline.**
+**A GPT-2 inference engine and a transformer layer, written by hand in CUDA and C and measured against the roofline
+at every step. On a free Tesla T4 it runs GPT-2 small 2× faster than Hugging Face with `torch.compile`, producing
+the same tokens.**
 
-The layer is GPT-2-small's decoder block at sequence length 1024 (d = 768, 12 heads, MLP 3072): 16.2 GFLOP per
-forward pass. It is defined once in [`spec/layer.py`](spec/layer.py), which writes a golden input/weights/output file
-that every implementation is checked against, op by op.
+![GPT-2 small on a Tesla T4: this repo's CUDA engine against Hugging Face](results/T4_gpt2.png)
+
+**In 30 seconds**
+
+- **GPT-2 small (124M, OpenAI's weights) at 657 tokens/s in FP16 and 1,045 in INT8**, batch 1 on a T4. Hugging Face
+  with a static KV cache and `torch.compile` (CUDA graphs) reaches 323 in the same session. The FP16 engine writes
+  the same 200 tokens as Hugging Face FP32; INT8 costs 1.6% perplexity.
+  [How](L2_gpu/README.md#real-gpt-2-writing-text-gpt2cu-make-gpu-gpt2)
+- **Every token is one CUDA graph of 63 kernels**: split-K matrix-vector products with LayerNorm, bias, GELU and the
+  KV-cache write fused in, flash-decoding attention, argmax on the GPU. The CPU does not touch a token in between.
+- **One layer, five levels down the stack**: C on a CPU (48.6 s → 10.4 ms with AVX-512 and Intel AMX), CUDA tensor
+  cores (33.4 → 1.70 ms), Triton, and a hand-written ring all-reduce for data-parallel training (ZeRO-1, 88%
+  efficiency).
+- **Measured, not claimed**: every number is checked against a reference, placed on a measured roofline, and kept
+  with its run log, including [four numbers that turned out to be wrong](#four-numbers-that-were-wrong-and-what-they-taught).
+
+The layer is GPT-2-small's decoder block (d = 768, 12 heads, MLP 3072). It is defined once in
+[`spec/layer.py`](spec/layer.py), which writes a golden input/weights/output file that every implementation is
+checked against, op by op. A plain-language account of the project is in [WRITEUP.md](WRITEUP.md).
 
 ## Results at a glance
 
@@ -102,7 +118,12 @@ quarter of the weights) wins: 88% weak-scaling efficiency at 4 processes.
 !cd transformer-ladder && make gpu && make gpu-triton
 ```
 
-`gpu-layer` builds and checks every CUDA version of the layer, then times it against PyTorch. Any op that disagrees
+```bash
+!cd transformer-ladder && make gpu-gpt2 && make gpu-decode
+```
+
+`gpu-gpt2` downloads GPT-2 small, runs it with this repo's engine (FP16 and INT8) and with Hugging Face, and prints
+both texts, the token agreement and the speeds. `gpu-layer` builds and checks every CUDA version of the layer, then times it against PyTorch. Any op that disagrees
 with the CPU reference prints `WRONG` next to its name.
 
 **CPU** (Linux, gcc with OpenMP; AVX-512 for v3 and later, Intel AMX for v7/v8; OpenMPI for the multi-process parts):
@@ -131,7 +152,8 @@ versions: `make -C L2_perf run V="v0_naive v1_loop_order v2_blocked"`.
 spec/layer.py           the layer: reference forward and backward, FLOP/byte per op, golden files
 L1_roofline/            measured CPU and GPU peaks, the GEMM ladder (naive → cuBLAS), roofline plots
 L2_perf/                the layer in C, v0_naive … v8_amx_attention, and the log of every step
-L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTorch; decode.cu: KV-cache inference
+L2_gpu/                 the layer in CUDA, g0 … g4, checked op by op, vs PyTorch; decode.cu: KV-cache decode;
+                        gpt2.cu: the whole GPT-2 model generating text, FP16 and INT8, vs Hugging Face
 L3_allreduce/           ring all-reduce in MPI and CUDA
 L3b_data_parallel/      forward + backward in C, data-parallel training, overlap, ZeRO-1
 L4_compilers/           the layer in Triton, what torch.compile generates, Triton codegen check
@@ -151,9 +173,10 @@ results/                every measured number (JSON), plot and GPU run log, with
 
 ## Not done yet
 
-- **Decode:** Batch 1 is at 109 µs (d3:
-  5 fused kernels as one CUDA graph) against a 75 µs memory limit; the rest is inside the matrix-vector kernels. Batch 32 at
-  short contexts reaches only 46% (d4); fixed per-step costs dominate there.
+- **Per-token fixed cost.** Comparing the FP16 and INT8 GPT-2 runs, the weights stream at about 94% of the memory
+  roof, but each token also pays about 0.39 ms of fixed cost (63 small kernels, their tails and gaps). Fewer, larger
+  kernels per layer are the next step.
+- **Decode at batch 32** with short contexts reaches only 46% of the roof (d4); fixed per-step costs dominate there.
 - **Multiple GPUs:** the CUDA ring all-reduce against NCCL is written but needs two GPUs; free Colab gives one.
 - **Triton numbers that mean something** need an sm_80+ GPU (A100 class).
 
