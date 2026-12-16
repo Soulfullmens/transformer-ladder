@@ -92,16 +92,23 @@ def hf_greedy(model, ids: list[int], n: int, device: str, extra: dict | None = N
 
 
 def hf_variants(model, device: str):
-    """(name, model, extra generate kwargs, warm-up runs): eager FP32 and FP16 as most people run it, then Hugging
-    Face's fastest documented batch-1 setup: a static KV cache and torch.compile(mode="reduce-overhead"), which
-    captures each decode step as a CUDA graph, like ours."""
+    """(name, model, [attempts of extra generate kwargs], warm-up runs). Eager FP32 and FP16, as most people run it;
+    then Hugging Face's fastest documented batch-1 setup: a static KV cache, with which generate() compiles the model
+    itself (torch.compile, mode "reduce-overhead": each decode step replayed as a CUDA graph, like ours). If that
+    fails on this GPU or version, compile without CUDA graphs, then the static cache alone."""
     import torch
+    from transformers import CompileConfig
 
-    yield "hf_fp32", model.to(device=device, dtype=torch.float32), {}, 1
-    yield "hf_fp16", model.to(device=device, dtype=torch.float16), {}, 1
+    yield "hf_fp32", model.to(device=device, dtype=torch.float32), [{}], 1
+    yield "hf_fp16", model.to(device=device, dtype=torch.float16), [{}], 1
     if device == "cuda":
-        model.forward = torch.compile(model.forward, mode="reduce-overhead", fullgraph=True)
-        yield "hf_fp16_compiled", model, {"cache_implementation": "static", "disable_compile": True}, 3
+        static = {"cache_implementation": "static"}
+        attempts = [
+            static,  # generate() auto-compiles with its default CompileConfig: mode "reduce-overhead"
+            {**static, "compile_config": CompileConfig(mode="default")},
+            {**static, "disable_compile": True},
+        ]
+        yield "hf_fp16_compiled", model, attempts, 3
 
 
 def main() -> None:
@@ -128,19 +135,28 @@ def main() -> None:
     ids = tok(a.prompt)["input_ids"]
     write_prompt(Path(a.path or ROOT / "data/gpt2_prompt.bin"), ids, a.n)
     ref = {"prompt": a.prompt, "prompt_ids": ids, "device": torch.cuda.get_device_name() if device == "cuda" else "cpu"}
-    for name, m, extra, warm in hf_variants(model, device):
-        t0 = time.perf_counter()
-        try:
-            new, sec, logits = hf_greedy(m, ids, a.n, device, extra, warm)
-        except (TypeError, ValueError) as e:
-            if "disable_compile" not in str(e):
-                raise
-            extra = {k: v for k, v in extra.items() if k != "disable_compile"}  # older or newer transformers
-            new, sec, logits = hf_greedy(m, ids, a.n, device, extra, warm)
-        ref[name] = {"ids": new, "seconds_per_token": sec, "setup": extra, "wall_seconds": time.perf_counter() - t0}
+    for name, m, attempts, warm in hf_variants(model, device):
+        t0, errors = time.perf_counter(), []
+        for extra in attempts:
+            try:
+                if hasattr(m, "_compiled_call"):
+                    del m._compiled_call  # a failed compile must not be reused by the next attempt
+                new, sec, logits = hf_greedy(m, ids, a.n, device, extra, warm)
+                break
+            except Exception as e:  # noqa: BLE001  (report it and try the next setup)
+                errors.append(f"{extra}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+                print(f"{name}: setup {extra} failed: {errors[-1]}")
+        else:
+            ref[name] = {"error": errors}
+            continue
+        setup = {k: str(v) for k, v in extra.items()}
+        setup["compiled_by_generate"] = hasattr(m, "_compiled_call")
+        ref[name] = {"ids": new, "seconds_per_token": sec, "setup": setup, "wall_seconds": time.perf_counter() - t0}
+        if errors:
+            ref[name]["failed_setups"] = errors
         if name == "hf_fp32":
             logits.astype("<f4").tofile(ROOT / "data/gpt2_ref_logits.bin")
-        print(f"{name}: {1 / sec:7.1f} tokens/s  ({sec * 1e3:.2f} ms per token, batch 1)")
+        print(f"{name}: {1 / sec:7.1f} tokens/s  ({sec * 1e3:.2f} ms per token, batch 1)  {setup}")
     res.mkdir(exist_ok=True)
     (res / "T4_gpt2_hf.json").write_text(json.dumps(ref, indent=1))
     print(f"wrote {res / 'T4_gpt2_hf.json'} and data/gpt2_ref_logits.bin; prompt: {len(ids)} tokens")
@@ -164,7 +180,7 @@ def compare(res: Path) -> None:
           f"top-5 tokens {'identical' if top5(our_logits) == top5(ref_logits) else 'DIFFER'}")  # fmt: skip
     n = len(ours["ids"])
     summary = {"prompt": ref["prompt"], "new_tokens": n, "logits_rel_err_vs_fp32": err, "versions": {}}
-    for name in [k for k in ref if k.startswith("hf_")]:
+    for name in [k for k in ref if k.startswith("hf_") and "ids" in ref[k]]:
         same = first_diff(ours["ids"], ref[name]["ids"])
         print(f"our tokens equal {name}'s for the first {same} of {n}")
         summary["versions"][name] = {"tokens_per_s": 1 / ref[name]["seconds_per_token"], "same_tokens_as_ours": same}
